@@ -17,11 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Behavior change:** because `max_data_lag_weeks` defaults to `1`, runs whose main-source data are older than `ref_date - 1 week` now raise an error instead of producing a forecast. Callers that intentionally run with a longer lag (e.g. backtests, or a holiday-week reporting delay) need `max_data_lag_weeks=None` or a larger value
+- **Breaking**: `PoolingStrategy.NONE` (`"none"`) renamed to `PoolingStrategy.UNSHARED` (`"unshared"`), following sarix's rename. `"none"` now raises a `ValueError`
 - Updated `sarix` to `03b063e` (adds no-AR models, intercepts, and the `'unshared'` pooling name)
 - SARIX pooling fields now default to `PoolingStrategy.UNSHARED`. String values (e.g. `"shared"`) are converted to `PoolingStrategy`, and `PARTIAL` is rejected for anything other than `intercept_pooling`
-
-### Deprecated
-- `PoolingStrategy.NONE`, following sarix's rename of `'none'` to `'unshared'`: SARIX configs convert it to `UNSHARED` with a `FutureWarning`
 
 ## [2.2.0] - 2026-10-19
 

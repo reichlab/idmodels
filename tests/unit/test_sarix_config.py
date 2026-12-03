@@ -24,14 +24,12 @@ def test_defaults_are_unshared_without_intercept():
 
 
 @pytest.mark.parametrize("field", ["theta_pooling", "sigma_pooling", "fourier_pooling", "intercept_pooling"])
-@pytest.mark.parametrize("value", [PoolingStrategy.NONE, "none"])
-def test_none_pooling_is_deprecated_alias_for_unshared(field, value):
-    kwargs = {field: value}
+def test_none_pooling_raises(field):
+    kwargs = {field: "none"}
     if field == "intercept_pooling":
         kwargs["include_intercept"] = True
-    with pytest.warns(FutureWarning, match=f"{field}=PoolingStrategy.NONE is deprecated"):
-        config = _make_config(**kwargs)
-    assert getattr(config, field) is PoolingStrategy.UNSHARED
+    with pytest.raises(ValueError, match="'none' is not a valid PoolingStrategy"):
+        _make_config(**kwargs)
 
 
 def test_string_pooling_values_are_converted_to_enum():

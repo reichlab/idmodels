@@ -178,7 +178,6 @@ def test_sarix_fourier_unshared_pooling(make_run_config):
 
     date = datetime.date.fromisoformat("2024-01-06")
     fips_codes = ["US", "01", "02", "04", "05"]  # fewer locs for faster testing
-    # model_config = create_test_sarix_model_config(main_source=SourceType.NHSN, theta_pooling="shared", sigma_pooling="none")
     run_config = make_run_config(ref_date=date, states=fips_codes, hsas=[])
 
     model = SARIXFourierModel(model_config)
@@ -224,7 +223,6 @@ def test_sarix_fourier_shared_pooling(make_run_config):
 
     date = datetime.date.fromisoformat("2024-01-06")
     fips_codes = ["US", "01", "02", "04", "05"]  # fewer locs for faster testing
-    # model_config = create_test_sarix_model_config(main_source=SourceType.NHSN, theta_pooling="shared", sigma_pooling="none")
     run_config = make_run_config(ref_date=date, states=fips_codes, hsas=[])
 
     model = SARIXFourierModel(model_config)

@@ -27,8 +27,6 @@ class PoolingStrategy(str, Enum):
     SHARED = "shared"
     # only valid for SARIXModelConfig.intercept_pooling: separate intercepts per location, shrunk toward a learned mean
     PARTIAL = "partial"
-    # deprecated alias for UNSHARED, following sarix's rename; SARIX configs convert it with a FutureWarning
-    NONE = "none"
 
 
 @dataclass
@@ -107,10 +105,6 @@ class SARIXModelConfig(ModelConfig):
             if value is None:
                 continue
             value = PoolingStrategy(value)
-            if value is PoolingStrategy.NONE:
-                warnings.warn(f"{name}=PoolingStrategy.NONE is deprecated; use PoolingStrategy.UNSHARED.",
-                              FutureWarning, stacklevel=3)
-                value = PoolingStrategy.UNSHARED
             if value is PoolingStrategy.PARTIAL and name != "intercept_pooling":
                 raise ValueError(f"{name} must be PoolingStrategy.UNSHARED or PoolingStrategy.SHARED, got PARTIAL; "
                                  "PARTIAL is only supported for intercept_pooling.")
