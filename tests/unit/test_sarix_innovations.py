@@ -55,7 +55,7 @@ def test_extra_sarix_params_normal():
 
 
 @pytest.mark.parametrize("pooling, expected", [
-    (PoolingStrategy.NONE, "unshared"),
+    (PoolingStrategy.UNSHARED, "unshared"),
     (PoolingStrategy.SHARED, "shared"),
     (PoolingStrategy.PARTIAL, "partial"),
 ])

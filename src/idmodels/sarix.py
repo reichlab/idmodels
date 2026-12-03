@@ -6,7 +6,6 @@ from sarix import sarix
 
 from idmodels.calendar import calendar_labels
 from idmodels.config import (
-    PoolingStrategy,
     PowerTransform,
     RunConfig,
     SARIXFourierModelConfig,
@@ -15,10 +14,13 @@ from idmodels.config import (
 )
 from idmodels.features import FeaturePipeline
 from idmodels.model import IDModel
+from idmodels.utils import ref_date_seed
 
 
 class SARIXModel(IDModel):
     """SARIX (Bayesian ARIMA with exogenous covariates) forecast model."""
+
+    supports_sample_forecasts = True
 
 
     def __init__(self, model_config: SARIXModelConfig):
@@ -31,6 +33,12 @@ class SARIXModel(IDModel):
         self.sarix_fit: sarix.SARIX | None = None
         self.fit_unique_ids: list[str] = []
         self.fit_wk_end_dates: pd.DatetimeIndex | None = None
+
+
+    def _validate_run_config(self, run_config: RunConfig) -> None:
+        # raise before loading data and fitting, rather than after the (slow) MCMC fit
+        num_draws = self.model_config.num_samples * self.model_config.num_chains
+        _raise_if_too_few_draws(num_draws, run_config.num_sample_forecasts)
 
 
     def _build_sources(self, run_config: RunConfig):
@@ -48,7 +56,7 @@ class SARIXModel(IDModel):
 
 
     def _fit_and_predict(self, df: pd.DataFrame, feat_names: list[str], run_config: RunConfig) -> pd.DataFrame:
-        """Fit SARIX and return quantile predictions in long format (inc_trans_cs space)."""
+        """Fit SARIX and return quantile (and optionally sample) predictions in long format (inc_trans_cs space)."""
         xy_colnames = self.model_config.x + ["inc_trans_cs"]
 
         # missing values are interpolated when possible
@@ -70,6 +78,8 @@ class SARIXModel(IDModel):
                                 transform="none",  # transformations are handled outside of SARIX
                                 theta_pooling=self.model_config.theta_pooling,
                                 sigma_pooling=self.model_config.sigma_pooling,
+                                include_intercept=self.model_config.include_intercept,
+                                intercept_pooling=self.model_config.intercept_pooling,
                                 forecast_horizon=run_config.max_horizon,
                                 num_warmup=self.model_config.num_warmup,
                                 num_samples=self.model_config.num_samples,
@@ -79,28 +89,40 @@ class SARIXModel(IDModel):
         self.fit_unique_ids = list(df["unique_id"].unique())
         self.fit_wk_end_dates = wk_end_dates
 
-        pred_qs = _np_percentile(
-            sarix_fit.predictions[..., :, :, 0],
-            np.array(run_config.q_levels) * 100,
-            axis=0,
-        )
-
+        # posterior predictive draws, shape (num_samples * num_chains, n_locations, max_horizon)
+        draws = np.asarray(sarix_fit.predictions[..., :, :, 0])
         df_data_last_obs = df.groupby(["unique_id", "agg_level"]).tail(1)
 
-        preds_df = pd.concat(
-            [
-                pd.DataFrame(pred_qs[i, :, :])
-                .set_axis(df_data_last_obs["unique_id"], axis="index")
-                .set_axis(np.arange(1, run_config.max_horizon + 1), axis="columns")
-                .assign(output_type_id=q_label)
-                for i, q_label in enumerate(run_config.q_labels)
-            ]
-        ).reset_index() \
-            .melt(["unique_id", "output_type_id"], var_name="horizon") \
-            .merge(df_data_last_obs, on="unique_id", how="left")
+        # quantile and/or sample blocks; RunConfig.validate() ensures at least one is requested
+        blocks = []
+        if run_config.q_levels:
+            pred_qs = _np_percentile(
+                draws,
+                np.array(run_config.q_levels) * 100,
+                axis=0,
+            )
+            blocks.append(pd.concat(
+                [
+                    pd.DataFrame(pred_qs[i, :, :])
+                    .set_axis(df_data_last_obs["unique_id"], axis="index")
+                    .set_axis(np.arange(1, run_config.max_horizon + 1), axis="columns")
+                    .assign(output_type_id=q_label)
+                    for i, q_label in enumerate(run_config.q_labels)
+                ]
+            ).reset_index()
+                .melt(["unique_id", "output_type_id"], var_name="horizon")
+                .assign(output_type="quantile")
+                .merge(df_data_last_obs, on="unique_id", how="left"))
+
+        if run_config.num_sample_forecasts > 0:
+            draw_inds = _select_draw_indices(draws.shape[0], run_config.num_sample_forecasts,
+                                             ref_date_seed(run_config.ref_date))
+            blocks.append(_draws_to_samples_df(draws, df_data_last_obs["unique_id"].values, draw_inds)
+                          .assign(output_type="sample")
+                          .merge(df_data_last_obs, on="unique_id", how="left"))
 
         # value is already in inc_trans_cs space (SARIX predicts inc_trans_cs directly)
-        return preds_df
+        return pd.concat(blocks, ignore_index=True)
 
 
     def _get_extra_sarix_params(self, df: pd.DataFrame, run_config: RunConfig) -> dict:
@@ -113,7 +135,7 @@ class SARIXModel(IDModel):
         params = {}
         if cfg.innovation_dist == "t":
             params = {"innovation_dist": "t",
-                      "innovation_df_pooling": _sarix_pooling(cfg.innovation_df_pooling),
+                      "innovation_df_pooling": cfg.innovation_df_pooling,
                       "innovation_df_prior_scale": cfg.innovation_df_prior_scale,
                       "innovation_df_sd_prior_scale": cfg.innovation_df_sd_prior_scale}
         if not cfg.calendar_holidays:
@@ -139,7 +161,7 @@ class SARIXModel(IDModel):
 
         return {**params,
                 "calendar_labels": labels,
-                "calendar_pooling": _sarix_pooling(cfg.calendar_pooling),
+                "calendar_pooling": cfg.calendar_pooling,
                 "calendar_effect_sd_prior_scale": cfg.calendar_effect_sd_prior_scale,
                 "calendar_effect_mu_prior_scale": cfg.calendar_effect_mu_prior_scale,
                 "input_power": power,
@@ -188,19 +210,40 @@ def _batch_wk_end_dates(df: pd.DataFrame) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(dates_by_id.iloc[0])
 
 
-def _sarix_pooling(value: PoolingStrategy) -> str:
-    """
-    The sarix calendar_pooling or innovation_df_pooling option for a PoolingStrategy. sarix deprecates "none" in
-    favour of "unshared".
-    """
-    return {PoolingStrategy.NONE: "unshared",
-            PoolingStrategy.SHARED: "shared",
-            PoolingStrategy.PARTIAL: "partial"}[PoolingStrategy(value)]
-
-
 def _np_percentile(predictions, q_levels, axis):
     """Helper to ease patching from unit tests."""
     return np.percentile(predictions, q_levels, axis)
+
+
+def _select_draw_indices(num_draws: int, num_sample_forecasts: int, seed: int) -> np.ndarray:
+    """
+    Choose which posterior predictive draws to output as samples, without replacement. Chosen once
+    for all locations, so sample k in every location comes from the same posterior draw.
+    """
+    _raise_if_too_few_draws(num_draws, num_sample_forecasts)
+    return np.random.default_rng(seed=seed).choice(num_draws, size=num_sample_forecasts, replace=False)
+
+
+def _raise_if_too_few_draws(num_draws: int, num_sample_forecasts: int) -> None:
+    if num_sample_forecasts > num_draws:
+        raise ValueError(f"num_sample_forecasts ({num_sample_forecasts}) exceeds the {num_draws} available SARIX "
+                         f"posterior draws (num_samples * num_chains).")
+
+
+def _draws_to_samples_df(draws: np.ndarray, unique_ids: np.ndarray, draw_inds: np.ndarray) -> pd.DataFrame:
+    """
+    Reshape the selected draws (draws has shape (num_draws, n_locations, max_horizon), with locations in
+    unique_ids order) into long format with columns unique_id, horizon (1-based), sample_index, value.
+    sample_index is the 0-based position of each draw in draw_inds.
+    """
+    sampled = draws[draw_inds]
+    n_samples, n_locations, max_horizon = sampled.shape
+    return pd.DataFrame({
+        "unique_id": np.tile(np.repeat(unique_ids, max_horizon), n_samples),
+        "horizon": np.tile(np.arange(1, max_horizon + 1), n_samples * n_locations),
+        "sample_index": np.repeat(np.arange(n_samples), n_locations * max_horizon),
+        "value": sampled.reshape(-1),
+    })
 
 
 def _interpolate_by_location(df: pd.DataFrame, xy_colnames: list[str]) -> pd.DataFrame:
