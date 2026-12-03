@@ -5,6 +5,7 @@ from abc import ABC
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import ClassVar
 
 from iddata.enums import (
     Disease,  # used internally for RunConfig.disease; import from iddata.enums directly in callers
@@ -26,9 +27,11 @@ class PowerTransform(str, Enum):
 
 
 class PoolingStrategy(str, Enum):
-    NONE = "none"  # passed to sarix as "unshared" for calendar_pooling, innovation_df_pooling and sigma_level_pooling
+    UNSHARED = "unshared"
     SHARED = "shared"
-    PARTIAL = "partial"  # currently only for SARIX calendar_pooling, innovation_df_pooling and sigma_level_pooling
+    # separate values per location, shrunk toward a learned mean; only valid for the SARIXModelConfig fields in
+    # SARIXModelConfig.PARTIAL_POOLING_FIELDS
+    PARTIAL = "partial"
 
 
 def _positive_finite(value: float) -> bool:
@@ -51,7 +54,10 @@ class ModelConfig(ABC):
 
 @dataclass
 class RunConfig:
-    """Run configuration: disease, locations, output paths, quantile levels."""
+    """
+    Run configuration: disease, locations, output paths, quantile levels, sample output. q_levels/q_labels may be
+    empty for a samples-only run (models that support samples only).
+    """
 
     disease: Disease
     ref_date: datetime.date
@@ -62,6 +68,11 @@ class RunConfig:
     hsas: list[str]
     q_levels: list[float]
     q_labels: list[str]
+    # number of sample trajectories to output per location, in addition to quantiles; 0 disables sample output.
+    # Samples are labeled "{unique_id}-{n}" (unique_id = agg_level + location, e.g. "state25-1"), with n running from
+    # 1 to num_sample_forecasts. Each label is scoped to one location, so samples are marginal: a model with joint
+    # (cross-location) samples would need labels shared across locations
+    num_sample_forecasts: int = 0
     # drop (with a warning) locations missing a main-source value for the latest week; their unique_ids are recorded
     # in the model's dropped_unique_ids. The output will then be missing those locations, which matters for hubs
     # that require a full location set. Mainly needed for SARIX, which can't fit a trailing NaN (GBQR can predict
@@ -69,31 +80,67 @@ class RunConfig:
     # fits: it leaves SARIX's pooled fit, and with GBQR's directional wave features, it disappears as a neighbor
     # for all weeks, not just the latest
     drop_incomplete_locations: bool = False
+    # raise an error if the latest main-source week with a non-NaN value is older than ref_date minus this many weeks,
+    # i.e. the source hasn't published the expected week yet (forecasting from stale data would silently shift every
+    # horizon by a week). 1 matches NSSP and NHSN under the current reference-date convention; None turns the check off
+    # (e.g. for backtests where the lag differed). When set, drop_incomplete_locations compares each location against
+    # this expected week rather than the newest week in the data
+    max_data_lag_weeks: int | None = 1
+
+
+    def __post_init__(self):
+        self.validate()
+
+
+    def validate(self):
+        """
+        Raise if the quantile or sample output settings are invalid. Runs when the config is created and again when a
+        model runs, since fields (e.g. num_sample_forecasts) can be changed after construction.
+        """
+        if len(self.q_levels) != len(self.q_labels):
+            raise ValueError(f"q_levels and q_labels must have the same length, got {len(self.q_levels)} and "
+                             f"{len(self.q_labels)}.")
+        # q_levels may be empty for a samples-only run, but a run must output something
+        if not self.q_levels and self.num_sample_forecasts == 0:
+            raise ValueError("RunConfig requests no output: set q_levels/q_labels, num_sample_forecasts, or both.")
+        if self.num_sample_forecasts < 0:
+            raise ValueError(f"num_sample_forecasts must be at least 0, got {self.num_sample_forecasts}.")
+        # a float (e.g. 1.5) would give a non-Saturday expected week; bool is excluded since it subclasses int
+        lag = self.max_data_lag_weeks
+        if lag is not None and (not isinstance(lag, int) or isinstance(lag, bool) or lag < 0):
+            raise ValueError(f"max_data_lag_weeks must be an int of at least 0 (or None), got {lag!r}.")
 
 
 @dataclass
 class SARIXModelConfig(ModelConfig):
+    # p=0 and P=0 gives a model with no autoregressive terms, e.g. a Fourier-only SARIXFourierModelConfig
     p: int = 0
     P: int = 0
     d: int = 0
     D: int = 0
     season_period: int = 1
-    theta_pooling: PoolingStrategy = PoolingStrategy.NONE
-    sigma_pooling: PoolingStrategy = PoolingStrategy.NONE
+    theta_pooling: PoolingStrategy = PoolingStrategy.UNSHARED
+    sigma_pooling: PoolingStrategy = PoolingStrategy.UNSHARED
     x: list = field(default_factory=list)
     num_warmup: int = 2000
     num_samples: int = 2000
     num_chains: int = 1
+    # intercept on the modeled scale (after power transform, centering/scaling, and differencing): a level with d=0
+    # and a drift with d=1. Without AR terms and with d=0, the Fourier terms average to zero over a year, so an
+    # intercept is needed to fit the series' level. intercept_pooling is required when include_intercept is True
+    # (UNSHARED, SHARED, or PARTIAL) and must be None otherwise
+    include_intercept: bool = False
+    intercept_pooling: PoolingStrategy | None = None
     # calendar (holiday) effects: holiday specs such as ["thanksgiving", "christmas", "new_year", "new_year+1"]
     # (see idmodels.calendar), each getting its own multiplicative effect on the target. Empty means no calendar
-    # effects. calendar_pooling is required when calendar_holidays is non-empty
+    # effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or PARTIAL)
     calendar_holidays: list[str] = field(default_factory=list)
     calendar_pooling: PoolingStrategy | None = None
     calendar_effect_sd_prior_scale: float = 1.0
     calendar_effect_mu_prior_scale: float = 1.0
     # innovation distribution: "normal" or "t" (Student's t, standardized so that sigma is the innovation sd, with
     # degrees of freedom above 2; see sarix's SARIX docs). innovation_df_pooling is required with "t" and pools the
-    # degrees of freedom across locations
+    # degrees of freedom across locations (UNSHARED, SHARED, or PARTIAL)
     innovation_dist: str = "normal"
     innovation_df_pooling: PoolingStrategy | None = None
     innovation_df_prior_scale: float = 10.0
@@ -102,8 +149,8 @@ class SARIXModelConfig(ModelConfig):
     # each modeled variable (inc_trans_cs and any x covariates) at week t is sigma * softplus(a + b * z) / softplus(a).
     # z is the variable's value at week t - 1 (with calendar effects divided out, if any) minus its mean over the fit
     # window for that location, b is a fitted coefficient and a is a fitted offset, one per variable and shared
-    # across locations. sigma_level_pooling is required with sigma_level and pools only b across locations. Needs
-    # d = D = 0 and p > 0 or P > 0.
+    # across locations. sigma_level_pooling is required with sigma_level and pools only b across locations
+    # (UNSHARED, SHARED, or PARTIAL). Needs d = D = 0 and p > 0 or P > 0.
     # sigma_level_prior_scale None uses SARIX's default: 1 / sd of z across locations and weeks
     sigma_level: bool = False
     sigma_level_pooling: PoolingStrategy | None = None
@@ -111,8 +158,26 @@ class SARIXModelConfig(ModelConfig):
     sigma_level_sd_prior_scale: float = 1.0
     sigma_level_offset_prior_scale: float = 2.0
 
+    # pooling fields that accept PoolingStrategy.PARTIAL
+    PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
+                                                            "innovation_df_pooling", "sigma_level_pooling")
+
     def __post_init__(self):
         super().__post_init__()
+        for name in self._pooling_fields():
+            value = getattr(self, name)
+            if value is None:
+                continue
+            value = PoolingStrategy(value)
+            if value is PoolingStrategy.PARTIAL and name not in self.PARTIAL_POOLING_FIELDS:
+                raise ValueError(f"{name} must be PoolingStrategy.UNSHARED or PoolingStrategy.SHARED, got PARTIAL; "
+                                 f"PARTIAL is only supported for {', '.join(self.PARTIAL_POOLING_FIELDS)}.")
+            setattr(self, name, value)
+
+        if self.include_intercept and self.intercept_pooling is None:
+            raise ValueError("intercept_pooling must be set when include_intercept is True.")
+        if not self.include_intercept and self.intercept_pooling is not None:
+            raise ValueError("intercept_pooling must be None when include_intercept is False.")
         if self.innovation_dist not in ("normal", "t"):
             raise ValueError(f"innovation_dist must be 'normal' or 't', got {self.innovation_dist!r}")
         if self.innovation_dist == "t" and self.innovation_df_pooling is None:
@@ -151,11 +216,19 @@ class SARIXModelConfig(ModelConfig):
         elif self.calendar_pooling is not None:
             raise ValueError("calendar_pooling should not be specified when calendar_holidays is empty")
 
+    def _pooling_fields(self) -> list[str]:
+        """Names of the pooling fields to validate, extended by subclasses."""
+        return ["theta_pooling", "sigma_pooling", "intercept_pooling", "calendar_pooling", "innovation_df_pooling",
+                "sigma_level_pooling"]
+
 
 @dataclass
 class SARIXFourierModelConfig(SARIXModelConfig):
     fourier_K: int = 1
-    fourier_pooling: PoolingStrategy = PoolingStrategy.NONE
+    fourier_pooling: PoolingStrategy = PoolingStrategy.UNSHARED
+
+    def _pooling_fields(self) -> list[str]:
+        return super()._pooling_fields() + ["fourier_pooling"]
 
 
 @dataclass

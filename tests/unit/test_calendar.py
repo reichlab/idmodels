@@ -177,11 +177,9 @@ def test_fit_and_predict_interleaved_locations():
     m.assert_not_called()
 
 
-def test_fit_and_predict_maps_none_calendar_pooling_to_unshared():
-    # only calendar_pooling is mapped; theta and sigma pooling are passed to SARIX unchanged
-    model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.NONE))
+def test_fit_and_predict_converts_string_calendar_pooling():
+    model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling="unshared"))
+    assert model.model_config.calendar_pooling is PoolingStrategy.UNSHARED
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         model._fit_and_predict(_df().assign(agg_level="state"), ["inc_trans_cs"], _run_config(4))
-    kw = m.call_args.kwargs
-    assert kw["calendar_pooling"] == "unshared"
-    assert kw["theta_pooling"] == kw["sigma_pooling"] == PoolingStrategy.NONE
+    assert m.call_args.kwargs["calendar_pooling"] == "unshared"

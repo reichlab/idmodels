@@ -19,7 +19,7 @@ from idmodels.transforms import (
     SourceScaleTransform,
     Transform,
 )
-from idmodels.utils import build_save_path
+from idmodels.utils import build_sample_output_type_ids, build_save_path
 
 
 class IDModel(ABC):
@@ -27,6 +27,9 @@ class IDModel(ABC):
     Abstract base class for infectious disease forecast models. Subclasses implement _build_sources(),
     _build_feature_pipeline(), and _fit_and_predict(). run() orchestrates the full workflow.
     """
+
+    # whether _fit_and_predict can produce sample rows; models that can't refuse runs that request samples
+    supports_sample_forecasts: bool = False
 
 
     def __init__(self, model_config: ModelConfig):
@@ -37,14 +40,22 @@ class IDModel(ABC):
 
     def run(self, run_config: RunConfig) -> None:
         """Load data, generate predictions, and save to file."""
+        run_config.validate()
+        # raise before loading any data, rather than silently write a file without the requested samples
+        if run_config.num_sample_forecasts > 0 and not self.supports_sample_forecasts:
+            raise NotImplementedError(f"{type(self).__name__} does not support sample forecasts yet; "
+                                      f"set num_sample_forecasts=0.")
+        self._validate_run_config(run_config)
+
         self.dropped_unique_ids = []
         sources = self._build_sources(run_config)
         df = DiseaseDataLoader().load(sources=sources, as_of=run_config.ref_date, ancillary=[PopulationData()])
         df = self._filter_sources_df(df, run_config)
         df = self._filter_locations(df, run_config)
         df["unique_id"] = df["agg_level"] + df["location"]
+        self._raise_if_stale(df, run_config)
         if run_config.drop_incomplete_locations:
-            df = self._drop_incomplete_locations(df)
+            df = self._drop_incomplete_locations(df, latest=self._expected_week(run_config))
 
         transform = self._build_transform()
         df = transform.apply(df)
@@ -68,6 +79,14 @@ class IDModel(ABC):
         preds_df.to_csv(save_path, index=False)
 
 
+    def _validate_run_config(self, run_config: RunConfig) -> None:
+        """
+        Hook for model-specific checks of run_config against model_config, run before any data is loaded. Does nothing
+        by default.
+        """
+        pass
+
+
     @abstractmethod
     def _build_sources(self, run_config: RunConfig) -> list[IdDataSource]:
         """Instantiate iddata DataSource objects for this model."""
@@ -83,12 +102,16 @@ class IDModel(ABC):
     @abstractmethod
     def _fit_and_predict(self, df: pd.DataFrame, feat_names: list[str], run_config: RunConfig) -> pd.DataFrame:
         """
-        Fit model and generate quantile predictions.
+        Fit model and generate quantile predictions, plus sample predictions if
+        run_config.num_sample_forecasts > 0.
 
         Returns long-format DataFrame with columns:
             source, agg_level, location, wk_end_date, pop, horizon,
             inc_trans_cs, inc_trans_center_factor, inc_trans_scale_factor,
-            output_type_id, value (in inc_trans_cs space)
+            output_type ("quantile" or "sample"), output_type_id, value (in inc_trans_cs space)
+        Quantile rows' output_type_id is the quantile label. Sample rows instead carry an integer
+        sample_index (0-based draw number, consistent across locations) and are labeled later, by
+        _format_output as "{unique_id}-{sample_index + 1}", e.g. "state25-1".
         """
         ...
 
@@ -139,17 +162,53 @@ class IDModel(ABC):
         return pd.concat([df_states, df_hsas], join="inner", axis=0)
 
 
-    def _drop_incomplete_locations(self, df: pd.DataFrame) -> pd.DataFrame:
+    @staticmethod
+    def _expected_week(run_config: RunConfig) -> pd.Timestamp | None:
+        """
+        The latest wk_end_date the main source should have data for: ref_date - run_config.max_data_lag_weeks weeks,
+        or None if the staleness check is off (max_data_lag_weeks is None).
+        """
+        if run_config.max_data_lag_weeks is None:
+            return None
+        return pd.Timestamp(run_config.ref_date) - pd.Timedelta(weeks=run_config.max_data_lag_weeks)
+
+
+    def _raise_if_stale(self, df: pd.DataFrame, run_config: RunConfig) -> None:
+        """
+        Raise if the main source hasn't published the expected week (see _expected_week()), i.e. the latest
+        main-source week with a non-NaN value (across the requested locations) is older than it. Without this, the
+        models would forecast from the last available week and _format_output would shift every horizon.
+
+        Data newer than the expected week pass. With the default max_data_lag_weeks=1 that can't happen for NSSP or
+        NHSN, since data are loaded as of ref_date and the week ending ref_date isn't published by then.
+        """
+        expected = self._expected_week(run_config)
+        if expected is None:
+            return
+        main = df.loc[(df["source"] == self.model_config.main_source.value) & df["inc"].notna()]
+        latest = main["wk_end_date"].max()
+        if pd.isna(latest) or latest < expected:
+            actual = "no non-NaN rows" if pd.isna(latest) else latest.date()
+            raise ValueError(
+                f"{self.model_config.main_source.value} data are not current for ref_date={run_config.ref_date}: "
+                f"expected a value for the week ending {expected.date()}, but the latest week with data is {actual}. "
+                f"Set RunConfig.max_data_lag_weeks=None to skip this check."
+            )
+
+
+    def _drop_incomplete_locations(self, df: pd.DataFrame, latest: pd.Timestamp | None = None) -> pd.DataFrame:
         """
         Drop locations missing a main-source value for the latest week (e.g. SARIX can't fit a trailing NaN), and
         record their unique_ids in self.dropped_unique_ids.
 
-        "Latest week" is the max main-source wk_end_date across all locations, which assumes every location shares
-        one as-of vintage (true for NSSP and NHSN). If a single location had a row for a newer week, every other
-        location would be dropped.
+        "Latest week" is `latest` if given (run() passes _expected_week(), which is None if the check is off).
+        Otherwise it is the max main-source wk_end_date across all locations, which assumes every location shares one
+        as-of vintage (true for NSSP and NHSN): if a single location had a row for a newer week, every other location
+        would be dropped.
         """
         main = df.loc[df["source"] == self.model_config.main_source.value]
-        latest = main["wk_end_date"].max()
+        if latest is None:
+            latest = main["wk_end_date"].max()
         complete = set(main.loc[(main["wk_end_date"] == latest) & main["inc"].notna(), "unique_id"])
         incomplete = sorted(set(main["unique_id"]) - complete)
         if not incomplete:
@@ -191,7 +250,6 @@ class IDModel(ABC):
         preds_df["horizon"] = (
                 pd.to_timedelta(preds_df["target_end_date"].dt.date - run_config.ref_date).dt.days / 7
         ).astype(int)
-        preds_df["output_type"] = "quantile"
         preds_df["target"] = target_name
         preds_df.drop(columns="wk_end_date", inplace=True)
 
@@ -205,10 +263,27 @@ class IDModel(ABC):
         if len(preds_df["geo_level"].unique()) > 1:
             req_cols = ["agg_level"] + req_cols
 
-        return preds_df.sort_values(
-            ["output_type_id", "horizon", "location", "agg_level"],
-            ascending=[True, True, True, False],
-        ).reset_index(drop=True)[req_cols]
+        # quantile rows first, then sample rows. Samples sort by their numeric index rather than their
+        # label, since labels aren't zero-padded ("nationalUS-10" sorts before "nationalUS-2")
+        sort_cols = ["horizon", "location", "agg_level"]
+        ascending = [True, True, False]
+        # either block may be empty: a run can be quantiles only or samples only (and samples-only rows have no
+        # output_type_id column until they are labeled here)
+        is_sample = preds_df["output_type"] == "sample"
+        blocks = []
+        # an empty preds_df passes through as-is, for _raise_if_incomplete() to report
+        if (~is_sample).any() or preds_df.empty:
+            blocks.append(preds_df.loc[~is_sample].sort_values(["output_type_id"] + sort_cols,
+                                                               ascending=[True] + ascending))
+        if is_sample.any():
+            samples_df = preds_df.loc[is_sample].copy()
+            samples_df["sample_index"] = samples_df["sample_index"].astype(int)
+            # same unique_id as in run(), rebuilt here since not every model keeps that column
+            samples_df["output_type_id"] = build_sample_output_type_ids(samples_df["agg_level"] + samples_df["location"],
+                                                                        samples_df["sample_index"])
+            blocks.append(samples_df.sort_values(["sample_index"] + sort_cols, ascending=[True] + ascending))
+
+        return pd.concat(blocks).reset_index(drop=True)[req_cols]
 
 
     def _raise_if_incomplete(self, preds_df: pd.DataFrame, run_config: RunConfig, save_path) -> None:
