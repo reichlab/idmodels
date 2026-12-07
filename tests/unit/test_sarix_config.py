@@ -39,7 +39,7 @@ def test_string_pooling_values_are_converted_to_enum():
 
 
 @pytest.mark.parametrize("field", ["theta_pooling", "sigma_pooling", "fourier_pooling"])
-def test_partial_pooling_only_allowed_for_intercept(field):
+def test_partial_pooling_rejected_for_other_fields(field):
     with pytest.raises(ValueError, match=f"{field} must be PoolingStrategy.UNSHARED or PoolingStrategy.SHARED"):
         _make_config(**{field: PoolingStrategy.PARTIAL})
 
