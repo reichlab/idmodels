@@ -331,7 +331,7 @@ def test_sarix_samples_with_quantiles(make_run_config):
     date = datetime.date.fromisoformat("2025-11-22")
     fips_codes = ["US", "01", "25"]
     model_config = create_test_sarix_model_config(main_source=SourceType.NSSP, theta_pooling=PoolingStrategy.SHARED,
-                                                  sigma_pooling=PoolingStrategy.NONE, num=200)
+                                                  sigma_pooling=PoolingStrategy.UNSHARED, num=200)
     run_config = make_run_config(ref_date=date, states=fips_codes, hsas=[], num_sample_forecasts=5)
 
     # only the quantiles are patched; samples come from the actual posterior draws
@@ -364,7 +364,7 @@ def test_sarix_samples_with_quantiles(make_run_config):
 def test_sarix_samples_only_with_hsas(make_run_config):
     date = datetime.date.fromisoformat("2025-11-22")
     model_config = create_test_sarix_model_config(main_source=SourceType.NSSP, theta_pooling=PoolingStrategy.SHARED,
-                                                  sigma_pooling=PoolingStrategy.NONE, num=50)
+                                                  sigma_pooling=PoolingStrategy.UNSHARED, num=50)
     # state 25 and HSA 25 share a location code, so their labels must differ by agg_level
     run_config = make_run_config(ref_date=date, states=["US", "01", "25"], hsas=["1", "25"], num_sample_forecasts=12)
     run_config.q_levels, run_config.q_labels = [], []  # samples only
@@ -387,7 +387,7 @@ def test_sarix_samples_only_with_hsas(make_run_config):
 
 def test_sarix_samples_exceeding_posterior_draws_raises(make_run_config):
     model_config = create_test_sarix_model_config(main_source=SourceType.NHSN, theta_pooling=PoolingStrategy.SHARED,
-                                                  sigma_pooling=PoolingStrategy.NONE, num=20)
+                                                  sigma_pooling=PoolingStrategy.UNSHARED, num=20)
     run_config = make_run_config(ref_date=datetime.date.fromisoformat("2024-01-06"), states=["US", "01"], hsas=[],
                                  num_sample_forecasts=21)
 
