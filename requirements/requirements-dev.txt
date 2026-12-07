@@ -152,7 +152,7 @@ s3fs==2024.10.0
     # via
     #   idmodels (pyproject.toml)
     #   iddata
-sarix @ git+https://github.com/reichlab/sarix@6d102b7733234f4b019b8d3a8c12f1b29a2a14bf
+sarix @ git+https://github.com/reichlab/sarix@f17c8211140140ac344a432551059217ad7cead2
     # via idmodels (pyproject.toml)
 scikit-learn==1.5.2
     # via idmodels (pyproject.toml)

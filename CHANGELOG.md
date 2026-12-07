@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - SARIX calendar (holiday) effects: `SARIXModelConfig.calendar_holidays` (holiday specs such as `christmas`, `new_year`, `thanksgiving`, optionally shifted by whole weeks, e.g. `christmas-1`; default empty = off; specs that always fall in the same week, such as `new_year` and `christmas+1`, are rejected), `calendar_pooling` (required when `calendar_holidays` is non-empty; `UNSHARED`, `SHARED` or `PARTIAL`), `calendar_effect_sd_prior_scale` and `calendar_effect_mu_prior_scale`. The effects are estimated inside SARIX and are multiplicative on the original scale; idmodels passes the week labels and the scale of `inc_trans_cs` (`input_power` 1/4 with the fourth-root transform, else 1; `input_center` = `inc_trans_center_factor`). Requires a SARIX version with calendar effects
 - `idmodels.calendar.calendar_labels()`: integer holiday labels for Saturday week-ending dates
+- SARIX t-distributed innovations: `SARIXModelConfig.innovation_dist` (`"normal"`, the default, or `"t"`), `innovation_df_pooling` (required with `"t"`; `UNSHARED`, `SHARED` or `PARTIAL`), `innovation_df_prior_scale` and `innovation_df_sd_prior_scale`, passed to SARIX only with `"t"`. Requires a SARIX version with t innovations; sarix is pinned to the head of reichlab/sarix#18 (not yet merged)
 - `SARIXModel.sarix_fit`, `fit_unique_ids` and `fit_wk_end_dates`: the last run's SARIX fit, for inspection
-- `SARIXModelConfig.PARTIAL_POOLING_FIELDS`: the pooling fields that accept `PoolingStrategy.PARTIAL` (`intercept_pooling` and `calendar_pooling`)
+- `SARIXModelConfig.PARTIAL_POOLING_FIELDS`: the pooling fields that accept `PoolingStrategy.PARTIAL` (`intercept_pooling`, `calendar_pooling` and `innovation_df_pooling`)
 
 ### Changed
 - SARIX raises an error before fitting if locations do not all have the same weeks or their rows are not contiguous, since the reshape into SARIX's batches would misalign them

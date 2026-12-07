@@ -133,9 +133,17 @@ class SARIXModelConfig(ModelConfig):
     calendar_pooling: PoolingStrategy | None = None
     calendar_effect_sd_prior_scale: float = 1.0
     calendar_effect_mu_prior_scale: float = 1.0
+    # innovation distribution: "normal" or "t" (Student's t, standardized so that sigma is the innovation sd, with
+    # degrees of freedom above 2; see sarix's SARIX docs). innovation_df_pooling is required with "t" and pools the
+    # degrees of freedom across locations (UNSHARED, SHARED, or PARTIAL)
+    innovation_dist: str = "normal"
+    innovation_df_pooling: PoolingStrategy | None = None
+    innovation_df_prior_scale: float = 10.0
+    innovation_df_sd_prior_scale: float = 1.0
 
     # pooling fields that accept PoolingStrategy.PARTIAL
-    PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling")
+    PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
+                                                            "innovation_df_pooling")
 
     def __post_init__(self):
         super().__post_init__()
@@ -153,6 +161,12 @@ class SARIXModelConfig(ModelConfig):
             raise ValueError("intercept_pooling must be set when include_intercept is True.")
         if not self.include_intercept and self.intercept_pooling is not None:
             raise ValueError("intercept_pooling must be None when include_intercept is False.")
+        if self.innovation_dist not in ("normal", "t"):
+            raise ValueError(f"innovation_dist must be 'normal' or 't', got {self.innovation_dist!r}")
+        if self.innovation_dist == "t" and self.innovation_df_pooling is None:
+            raise ValueError("innovation_df_pooling must be specified when innovation_dist is 't'")
+        if self.innovation_dist == "normal" and self.innovation_df_pooling is not None:
+            raise ValueError("innovation_df_pooling should not be specified when innovation_dist is 'normal'")
         if self.calendar_holidays:
             if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
                 raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")
@@ -169,7 +183,7 @@ class SARIXModelConfig(ModelConfig):
 
     def _pooling_fields(self) -> list[str]:
         """Names of the pooling fields to validate, extended by subclasses."""
-        return ["theta_pooling", "sigma_pooling", "intercept_pooling", "calendar_pooling"]
+        return ["theta_pooling", "sigma_pooling", "intercept_pooling", "calendar_pooling", "innovation_df_pooling"]
 
 
 @dataclass
