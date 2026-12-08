@@ -116,6 +116,9 @@ class PeakModelConfig:
     # data revision (backfill) Monte Carlo
     num_revision_draws: int = 200
     revision_max_lag: int = 10
+    # winsorize revision ratios to [1/r, r] (None: no limit); _large applies to releases whose newest count is >= 500
+    revision_max_ratio: float | None = None
+    revision_max_ratio_large: float | None = None
     # floor applied to every peak-week probability before renormalizing; guarantees a finite log score
     pmf_floor: float = 1e-4
     # standard deviation (in weeks) of the Gaussian kernel used to smooth the climatological peak-week distribution
@@ -154,6 +157,27 @@ class PeakGBQRModelConfig(PeakModelConfig):
     n_estimators: int = 100
     learning_rate: float = 0.05
     min_child_samples: int = 50
+    # --- peak-size tuning options (defaults reproduce the model above exactly) ---
+    # where each size quantile regression starts boosting from:
+    #   "quantile": LightGBM's default, the unconditional tau-quantile of z (or the baseline offset if size_offset)
+    #   "median": levels above 0.5 start from the unconditional median of z; the others as "quantile"
+    #   "zero": z = 0 ("no further growth"), for every level
+    #   "median_model": the 0.5 level is fit as usual; levels above 0.5 boost from that fitted median's prediction
+    #   "baseline": the conditional-climatology baseline's tau-quantile (same as size_offset=True)
+    size_init: str = "quantile"
+    # with size_init="median": weight of the median in the starting point of the levels above 0.5, the rest going to
+    # each level's own unconditional quantile (1: start at the median; 0: about the same as "quantile")
+    size_init_weight: float = 1.0
+    # LightGBM settings for the size models only; None falls back to the shared settings above (timing is unchanged)
+    size_n_estimators: int | None = None
+    size_learning_rate: float | None = None
+    size_min_child_samples: int | None = None
+    size_num_leaves: int | None = None
+    # size models are trained only on rows whose most recent observed season week is at least this (None: all rows,
+    # i.e. from replay_start_week); timing training rows are unchanged
+    size_train_min_week: int | None = None
+    # weight of size training rows whose most recent observed season week is before window_start_week (None: 1)
+    size_early_weight: float | None = None
 
 
 @dataclass

@@ -278,7 +278,11 @@ class PeakModel(ABC):
         n_loc, n_draws = len(locations), cfg.num_revision_draws
 
         last_week = np.array([np.flatnonzero(~np.isnan(row)).max() for row in counts])
-        rev_model = RevisionModel(max_lag=cfg.revision_max_lag).fit(inputs.vintages)
+        rev_model = RevisionModel(
+            max_lag=cfg.revision_max_lag,
+            max_ratio=getattr(cfg, "revision_max_ratio", None),
+            max_ratio_large=getattr(cfg, "revision_max_ratio_large", None),
+        ).fit(inputs.vintages)
         rho = rev_model.sample(counts[np.arange(n_loc), last_week], n_draws, rng)
         revised = apply_revisions(counts, last_week, rho)  # (n_loc, n_draws, weeks)
         rates = revised * 1e5 / pop[:, None, None]

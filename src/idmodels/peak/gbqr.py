@@ -19,6 +19,7 @@ Both parts are bagged over training seasons: each bag is fit to a random subset 
 combined by the median across bags and class probabilities by the mean.
 """
 
+import time
 import zlib
 
 import lightgbm as lgb
@@ -97,6 +98,29 @@ class PeakGBQRModel(PeakModel):
             random_state=seed,
         )
 
+    def _size_lgb_params(self, seed: int) -> dict:
+        """_lgb_params with the size-only overrides (size_n_estimators etc.) applied."""
+        cfg = self.model_config
+        params = self._lgb_params(seed)
+        for key, value in [
+            ("n_estimators", cfg.size_n_estimators),
+            ("learning_rate", cfg.size_learning_rate),
+            ("min_child_samples", cfg.size_min_child_samples),
+            ("num_leaves", cfg.size_num_leaves),
+        ]:
+            if value is not None:
+                params[key] = value
+        return params
+
+    def _size_init_mode(self) -> str:
+        cfg = self.model_config
+        mode = "baseline" if cfg.size_offset else cfg.size_init
+        if mode not in ("quantile", "median", "zero", "median_model", "baseline"):
+            raise ValueError(f"unknown size_init {mode!r}")
+        if mode == "median_model" and not np.any(np.isclose(self.size_levels, 0.5)):
+            raise ValueError("size_init='median_model' needs 0.5 among the quantile levels")
+        return mode
+
     def _fit(self, rows: pd.DataFrame) -> None:
         cfg = self.model_config
         rng = np.random.default_rng(zlib.crc32(self._fitted_key_seed().encode()))
@@ -120,35 +144,79 @@ class PeakGBQRModel(PeakModel):
         self._baseline.hist_, self._baseline.clim_ = self.hist_, self.clim_
         self._baseline.kmax, self._baseline.size_levels = self.kmax, self.size_levels
         self._baseline._fit(rows)
+        mode = self._size_init_mode()
         _, offset = self._baseline._predict(rows)  # (n, levels)
-        if not cfg.size_offset:
+        if mode != "baseline":
             offset = np.zeros_like(offset)
+        median_ind = int(np.argmin(np.abs(self.size_levels - 0.5)))
+        week = rows["season_week"].to_numpy()
+        size_rows = np.ones(len(rows), dtype=bool)
+        if cfg.size_train_min_week is not None:
+            size_rows &= week >= cfg.size_train_min_week
+        weight = None
+        if cfg.size_early_weight is not None:
+            weight = np.where(week < cfg.window_start_week, cfg.size_early_weight, 1.0)
 
         self._size_models: list[list[lgb.LGBMRegressor]] = []
+        # per bag and level, a constant added to the trees' prediction (the init_score for "median" and "zero")
+        self._size_consts: list[np.ndarray] = []
         self._timing_models: list[lgb.LGBMClassifier] = []
         self.bag_seasons_: list[set] = []
+        self.size_fit_seconds_ = 0.0
+        self.timing_fit_seconds_ = 0.0
         for _ in tqdm(range(cfg.num_bags), "peak_gbqr bag", disable=not cfg.progress_bar):
             bag_seasons = rng.choice(seasons, size=max(1, int(len(seasons) * cfg.bag_frac_samples)), replace=False)
             self.bag_seasons_.append(set(bag_seasons))
             in_bag = rows["season"].isin(bag_seasons).to_numpy()
             seeds = rng.integers(1e8, size=len(self.size_levels) + 1)
-            bag_models = []
-            for q_ind, q_level in enumerate(self.size_levels):
-                m = lgb.LGBMRegressor(objective="quantile", alpha=q_level, **self._lgb_params(int(seeds[q_ind])))
-                # no init_score at all when the offset is off: an explicit init_score (even zeros) disables LightGBM's
-                # default of boosting from the average
-                init = offset[in_bag, q_ind] if cfg.size_offset else None
+            t0 = time.perf_counter()
+            use = in_bag & size_rows
+            x_bag, y_bag = x_size.loc[use], y_size[use]
+            w_bag = None if weight is None else weight[use]
+            consts = np.zeros(len(self.size_levels))
+            upper = self.size_levels > 0.5  # "median" and "median_model" change only the upper levels
+            if mode == "median":
+                # w = size_init_weight: start at w * median + (1 - w) * the level's own unconditional quantile
+                w = cfg.size_init_weight
+                own = np.quantile(y_bag, self.size_levels[upper]) if w < 1 else 0.0
+                consts[upper] = w * np.median(y_bag) + (1 - w) * own
+            # the median model goes first so that the other levels can boost from its prediction
+            order = list(range(len(self.size_levels)))
+            if mode == "median_model":
+                order = [median_ind] + [i for i in order if i != median_ind]
+            bag_models: list[lgb.LGBMRegressor | None] = [None] * len(self.size_levels)
+            median_fit = None
+            for q_ind in order:
+                q_level = self.size_levels[q_ind]
+                m = lgb.LGBMRegressor(objective="quantile", alpha=q_level, **self._size_lgb_params(int(seeds[q_ind])))
+                # LightGBM boosts from the tau-quantile of y when no init_score is given; an explicit init_score (even
+                # zeros) replaces that
+                if mode == "baseline":
+                    init = offset[use, q_ind]
+                elif mode == "zero" or (mode == "median" and upper[q_ind]):
+                    init = np.full(len(y_bag), consts[q_ind])
+                elif mode == "median_model" and upper[q_ind]:
+                    init = median_fit
+                else:
+                    init = None
                 m.fit(
-                    x_size.loc[in_bag],
-                    y_size[in_bag],
+                    x_bag,
+                    y_bag,
+                    sample_weight=w_bag,
                     init_score=init,
                     categorical_feature=self._categorical(self._size_features),
                 )
-                bag_models.append(m)
+                if mode == "median_model" and q_ind == median_ind:
+                    median_fit = m.predict(x_bag)
+                bag_models[q_ind] = m
+            self.size_fit_seconds_ += time.perf_counter() - t0
+            self._size_consts.append(consts)
             self._size_models.append(bag_models)
+            t0 = time.perf_counter()
             clf = lgb.LGBMClassifier(objective="multiclass", **self._lgb_params(int(seeds[-1])))
             clf.fit(x_time.loc[in_bag], y_class[in_bag], categorical_feature=self._categorical(self._timing_features))
             self._timing_models.append(clf)
+            self.timing_fit_seconds_ += time.perf_counter() - t0
 
     def _fitted_key_seed(self) -> str:
         # deterministic seed per training season set
@@ -173,13 +241,20 @@ class PeakGBQRModel(PeakModel):
         if bag_mask is None:
             bag_mask = np.ones((len(x), n_bags), dtype=bool)
 
+        mode = self._size_init_mode()
         _, offset = self._baseline._predict(feats)
-        if not cfg.size_offset:
+        if mode != "baseline":
             offset = np.zeros_like(offset)
-        # with the offset, predictions are corrections to it (predict() does not add init_score back)
-        size_by_bag = np.stack(
-            [np.column_stack([m.predict(x) for m in bag_models]) + offset for bag_models in self._size_models]
-        )  # (bags, n, levels)
+        median_ind = int(np.argmin(np.abs(self.size_levels - 0.5)))
+        # predict() does not add init_score back: add the offset, constant or fitted median the trees boosted from
+        by_bag = []
+        for bag_models, consts in zip(self._size_models, self._size_consts):
+            pred = np.column_stack([m.predict(x) for m in bag_models]) + offset + consts
+            if mode == "median_model":
+                upper = self.size_levels > 0.5
+                pred[:, upper] += pred[:, [median_ind]]
+            by_bag.append(pred)
+        size_by_bag = np.stack(by_bag)  # (bags, n, levels)
         size_by_bag = np.where(bag_mask.T[:, :, None], size_by_bag, np.nan)
         size = np.sort(np.nanmedian(size_by_bag, axis=0), axis=1)
 

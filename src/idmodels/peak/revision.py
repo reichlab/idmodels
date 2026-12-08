@@ -82,11 +82,17 @@ class RevisionModel:
         min_stratum_vectors: int = 30,
         offset: float = 1.0,
         fallback_sd: float = 0.1,
+        max_ratio: float | None = None,
+        max_ratio_large: float | None = None,
     ):
         """
         offset: added to values before taking log ratios (1 for counts; a small value in the source's units for rates
         or percentages). fallback_sd: lag-0 SD of the symmetric perturbation used when there is too little history.
+        max_ratio: if given, every revision ratio is winsorized to [1/max_ratio, max_ratio]. max_ratio_large: the same,
+        for vectors in the top stratum (newest count >= the last strata bound); defaults to max_ratio.
         """
+        self.max_ratio = max_ratio
+        self.max_ratio_large = max_ratio_large if max_ratio_large is not None else max_ratio
         self.max_lag = max_lag
         self.offset = offset
         self.fallback_sd = fallback_sd
@@ -119,6 +125,10 @@ class RevisionModel:
         wide_rho = wide_rho.reindex(columns=range(self.max_lag)).dropna()
         self.vectors = wide_rho.to_numpy()
         self.strata = self._stratum(wide_inc.loc[wide_rho.index, 0].to_numpy())
+        if self.max_ratio is not None:
+            top = len(self.strata_bounds)
+            cap = np.where(self.strata == top, np.log(self.max_ratio_large), np.log(self.max_ratio))[:, None]
+            self.vectors = np.clip(self.vectors, -cap, cap)
         return self
 
     def sample(self, lag0_counts: np.ndarray, num_draws: int, rng: np.random.Generator) -> np.ndarray:
