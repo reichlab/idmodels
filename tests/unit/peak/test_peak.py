@@ -413,6 +413,9 @@ def test_size_init_median(tmp_path):
 
     pmf = a["output_type"] == "pmf"
     pd.testing.assert_frame_equal(a.loc[pmf], b.loc[pmf])
+    # a model fitted before size_init existed (no _size_init) still predicts, as from LightGBM's default
+    del default._size_init
+    pd.testing.assert_frame_equal(a, default.forecast(inputs, run_config))
     size = ~pmf
     assert not np.array_equal(a.loc[size, "value"], b.loc[size, "value"])
 
@@ -450,7 +453,14 @@ def test_run_raises_on_stale_nhsn_data(tmp_path):
         with patch.object(model, "load_inputs", return_value=inputs):
             model.run(run_config)
 
-    with pytest.raises(ValueError, match="nhsn data are not current.*week ending 2026-12-12.*is 2026-12-05"):
+    with pytest.raises(ValueError, match=r"week ending 2026-12-12.*\(01: 2026-12-05, 02: 2026-12-05, US: 2026-12-05\)"):
         run(1)  # the default
     run(2)
     run(None)  # check off
+
+    # one location behind the others: the check is per location
+    v = inputs.vintages
+    newest = (v["as_of"] == v["as_of"].max()) & (v["location"] == "02") & (v["wk_end_date"] == v["wk_end_date"].max())
+    inputs = PeakInputs(data=inputs.data, vintages=v.loc[~newest])
+    with pytest.raises(ValueError, match=r"week ending 2026-12-05.*\(02: 2026-11-28\)"):
+        run(2)

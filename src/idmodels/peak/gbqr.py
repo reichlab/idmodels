@@ -124,10 +124,12 @@ class PeakGBQRModel(PeakModel):
         x_time = self._design(feats, self._timing_features)
         n = len(feats)
 
+        # models fitted before size_init existed have no _size_init: they boosted from LightGBM's default
+        inits = getattr(self, "_size_init", [0.0] * len(self._size_models))
         size_by_bag = np.stack(
             [
                 np.column_stack([m.predict(x_size) for m in bag_models]) + init
-                for bag_models, init in zip(self._size_models, self._size_init)
+                for bag_models, init in zip(self._size_models, inits)
             ]
         )  # (bags, n, levels)
         size = np.sort(np.median(size_by_bag, axis=0), axis=1)

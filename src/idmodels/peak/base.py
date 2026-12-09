@@ -67,25 +67,30 @@ def _raise_if_samples_requested(run_config: RunConfig) -> None:
 
 def _raise_if_stale(inputs: "PeakInputs", run_config: RunConfig) -> None:
     """
-    As IDModel.run() does for the other models (RunConfig.max_data_lag_weeks): raise if the latest NHSN release has no
-    value, for any requested location, for the week ending ref_date - max_data_lag_weeks weeks, i.e. the expected
-    release hasn't been published yet. The current season is read from the latest release (the vintages), so that is
-    what is checked. Only run() checks; forecast() (used for hindcasts) does not.
+    As IDModel.run() does for the other models (RunConfig.max_data_lag_weeks): raise if, in the latest NHSN release,
+    any requested location's latest week with a value is older than the week ending ref_date - max_data_lag_weeks
+    weeks, i.e. the expected data haven't been published yet for that location. The current season is read from the
+    latest release (the vintages), so that is what is checked. Locations missing from the release altogether are left
+    to PeakModelConfig.drop_missing_locations; if no requested location has data, this raises. Only run() checks;
+    forecast() (used for hindcasts) does not.
     """
     if run_config.max_data_lag_weeks is None:
         return
     expected = pd.Timestamp(run_config.ref_date) - pd.Timedelta(weeks=run_config.max_data_lag_weeks)
     v = inputs.vintages
-    latest_release = v.loc[
-        (v["as_of"] == v["as_of"].max()) & v["location"].isin(run_config.states) & v["inc"].notna(), "wk_end_date"
-    ]
-    latest = latest_release.max()
-    if pd.isna(latest) or latest < expected:
-        actual = "no non-NaN rows" if pd.isna(latest) else pd.Timestamp(latest).date()
+    latest_release = v.loc[(v["as_of"] == v["as_of"].max()) & v["location"].isin(run_config.states) & v["inc"].notna()]
+    latest = latest_release.groupby("location")["wk_end_date"].max()
+    behind = latest.loc[latest < expected]
+    if latest.empty or not behind.empty:
+        actual = (
+            "no requested location has data"
+            if latest.empty
+            else ", ".join(f"{loc}: {pd.Timestamp(d).date()}" for loc, d in behind.sort_index().items())
+        )
         raise ValueError(
             f"nhsn data are not current for ref_date={run_config.ref_date}: expected a value for the week ending "
-            f"{expected.date()}, but the latest week with data is {actual}. Set RunConfig.max_data_lag_weeks=None to "
-            f"skip this check."
+            f"{expected.date()}, but the latest week with data is older ({actual}). Set "
+            f"RunConfig.max_data_lag_weeks=None to skip this check."
         )
 
 
@@ -111,8 +116,10 @@ class PeakModel(ABC):
     def run(self, run_config: RunConfig) -> pd.DataFrame:
         """
         Load data available on run_config.ref_date, forecast, and save a hub-formatted csv. Returns the forecast.
-        Peak models use run_config's disease, ref_date, output_root, states (the locations to forecast), q_levels and
-        q_labels; artifact_store_root, max_horizon and hsas are ignored, and num_sample_forecasts must be 0.
+        Peak models use run_config's disease, ref_date, output_root, states (the locations to forecast), q_levels,
+        q_labels and max_data_lag_weeks; artifact_store_root, max_horizon and hsas are ignored, and
+        num_sample_forecasts must be 0. run() raises if the latest NHSN release is older than max_data_lag_weeks allows
+        for any requested location (see _raise_if_stale); forecast() does not check.
         """
         # raise before loading any data (as IDModel.run() does)
         run_config.validate()
