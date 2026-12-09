@@ -453,14 +453,22 @@ def test_run_raises_on_stale_nhsn_data(tmp_path):
         with patch.object(model, "load_inputs", return_value=inputs):
             model.run(run_config)
 
-    with pytest.raises(ValueError, match=r"week ending 2026-12-12.*\(01: 2026-12-05, 02: 2026-12-05, US: 2026-12-05\)"):
+    with pytest.raises(ValueError, match=r"week ending 2026-12-12, but the latest week with data is 2026-12-05"):
         run(1)  # the default
     run(2)
     run(None)  # check off
 
-    # one location behind the others: the check is per location
+    # one location behind the others: a warning naming it, and it is still forecast
     v = inputs.vintages
     newest = (v["as_of"] == v["as_of"].max()) & (v["location"] == "02") & (v["wk_end_date"] == v["wk_end_date"].max())
     inputs = PeakInputs(data=inputs.data, vintages=v.loc[~newest])
-    with pytest.raises(ValueError, match=r"week ending 2026-12-05.*\(02: 2026-11-28\)"):
+    with pytest.warns(UserWarning, match=r"1 location\(s\) end before the week ending 2026-12-05.*02: 2026-11-28"):
         run(2)
+    written = pd.read_csv(tmp_path / "UMass-peak_baseline" / "2026-12-19-UMass-peak_baseline.csv", dtype=str)
+    assert "02" in set(written["location"])
+
+    # rows from earlier seasons do not count as current
+    old = inputs.vintages.assign(season="2025/26")
+    with patch.object(model, "load_inputs", return_value=PeakInputs(data=inputs.data, vintages=old)), \
+            pytest.raises(ValueError, match="no current-season data"):
+        model.run(_run_config(ref_date, tmp_path))

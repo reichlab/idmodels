@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PeakGBQRModelConfig.size_learning_rate` (default `None`, i.e. `learning_rate`): learning rate for the peak-size models only
 
 ### Changed
-- **Behavior change:** peak models' `run()` now applies `RunConfig.max_data_lag_weeks` (default `1`) like `IDModel.run()`: it raises if, in the latest NHSN release, any requested location's latest week with a value is older than the week ending `ref_date` minus that many weeks (locations missing from the release altogether are left to `drop_missing_locations`). `forecast()` (used for hindcasts) does not check
+- **Behavior change:** peak models' `run()` now applies `RunConfig.max_data_lag_weeks` (default `1`) the same way `IDModel.run()` has since 3.0.0: it raises if the newest current-season week with a value in the latest NHSN release, across the requested locations, is older than the week ending `ref_date` minus that many weeks. Individual locations behind that week get a warning and are forecast from their latest reported week, as before; locations with no current-season data are left to `drop_missing_locations`. `forecast()` (used for hindcasts) does not check. Peak runs that previously succeeded on a stale release now fail unless `max_data_lag_weeks=None`
 
 ## [3.0.0] - 2026-12-03
 
