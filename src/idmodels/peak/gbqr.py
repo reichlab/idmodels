@@ -3,6 +3,8 @@ Gradient-boosted direct models for the seasonal peak.
 
 Size: for each quantile level tau, a LightGBM regressor with the pinball (quantile) loss predicts the tau-quantile of
 z = log(peak + eps) - log(M_t + eps) from the state features.
+With size_init="median", the regressors for levels above 0.5 boost from the median of z rather than from their own
+unconditional quantile (see PeakGBQRModelConfig.size_init).
 
 Timing: a LightGBM multiclass classifier predicts the class of k = peak_week - t, with classes
 {0: already peaked, 1, ..., max_k, max_k + 1: more than max_k weeks ahead}. The last class is spread over the
@@ -71,6 +73,13 @@ class PeakGBQRModel(PeakModel):
             random_state=seed,
         )
 
+    def _size_lgb_params(self, seed: int) -> dict:
+        """_lgb_params for the peak-size models (size_learning_rate applied)."""
+        params = self._lgb_params(seed)
+        if self.model_config.size_learning_rate is not None:
+            params["learning_rate"] = self.model_config.size_learning_rate
+        return params
+
     def _fit(self, rows: pd.DataFrame) -> None:
         cfg = self.model_config
         # deterministic given the set of training seasons
@@ -81,18 +90,30 @@ class PeakGBQRModel(PeakModel):
         y_class = np.minimum(rows["timing_class"].to_numpy(), cfg.max_k + 1)
         seasons = rows["season"].unique()
 
+        # levels whose models boost from the median of z rather than from their own quantile (size_init="median")
+        from_median = self.size_levels > 0.5 if cfg.size_init == "median" else np.zeros(len(self.size_levels), bool)
+
         self._size_models: list[list[lgb.LGBMRegressor]] = []
+        # per bag, the constant each level's trees boost from when it is not LightGBM's default (0 otherwise); predict()
+        # does not add an explicit init_score back, so _predict adds these
+        self._size_init: list[np.ndarray] = []
         self._timing_models: list[lgb.LGBMClassifier] = []
         for _ in tqdm(range(cfg.num_bags), "peak_gbqr bag", disable=not cfg.progress_bar):
             bag_seasons = rng.choice(seasons, size=max(1, int(len(seasons) * cfg.bag_frac_samples)), replace=False)
             in_bag = rows["season"].isin(bag_seasons).to_numpy()
             seeds = rng.integers(1e8, size=len(self.size_levels) + 1)
+            x_bag, y_bag = x_size.loc[in_bag], y_size[in_bag]
+            init = np.where(from_median, np.median(y_bag), 0.0)
             bag_models = []
             for q_ind, q_level in enumerate(self.size_levels):
-                m = lgb.LGBMRegressor(objective="quantile", alpha=q_level, **self._lgb_params(int(seeds[q_ind])))
-                m.fit(x_size.loc[in_bag], y_size[in_bag], categorical_feature=self._categorical(self._size_features))
+                m = lgb.LGBMRegressor(objective="quantile", alpha=q_level, **self._size_lgb_params(int(seeds[q_ind])))
+                # without an init_score LightGBM boosts from the level's quantile of y; any explicit init_score
+                # replaces that
+                init_score = np.full(len(y_bag), init[q_ind]) if from_median[q_ind] else None
+                m.fit(x_bag, y_bag, init_score=init_score, categorical_feature=self._categorical(self._size_features))
                 bag_models.append(m)
             self._size_models.append(bag_models)
+            self._size_init.append(init)
             clf = lgb.LGBMClassifier(objective="multiclass", **self._lgb_params(int(seeds[-1])))
             clf.fit(x_time.loc[in_bag], y_class[in_bag], categorical_feature=self._categorical(self._timing_features))
             self._timing_models.append(clf)
@@ -103,8 +124,13 @@ class PeakGBQRModel(PeakModel):
         x_time = self._design(feats, self._timing_features)
         n = len(feats)
 
+        # models fitted before size_init existed have no _size_init: they boosted from LightGBM's default
+        inits = getattr(self, "_size_init", [0.0] * len(self._size_models))
         size_by_bag = np.stack(
-            [np.column_stack([m.predict(x_size) for m in bag_models]) for bag_models in self._size_models]
+            [
+                np.column_stack([m.predict(x_size) for m in bag_models]) + init
+                for bag_models, init in zip(self._size_models, inits)
+            ]
         )  # (bags, n, levels)
         size = np.sort(np.median(size_by_bag, axis=0), axis=1)
 
