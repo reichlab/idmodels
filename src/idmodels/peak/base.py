@@ -65,6 +65,30 @@ def _raise_if_samples_requested(run_config: RunConfig) -> None:
         raise NotImplementedError("peak models do not support sample forecasts; set num_sample_forecasts=0.")
 
 
+def _raise_if_stale(inputs: "PeakInputs", run_config: RunConfig) -> None:
+    """
+    As IDModel.run() does for the other models (RunConfig.max_data_lag_weeks): raise if the latest NHSN release has no
+    value, for any requested location, for the week ending ref_date - max_data_lag_weeks weeks, i.e. the expected
+    release hasn't been published yet. The current season is read from the latest release (the vintages), so that is
+    what is checked. Only run() checks; forecast() (used for hindcasts) does not.
+    """
+    if run_config.max_data_lag_weeks is None:
+        return
+    expected = pd.Timestamp(run_config.ref_date) - pd.Timedelta(weeks=run_config.max_data_lag_weeks)
+    v = inputs.vintages
+    latest_release = v.loc[
+        (v["as_of"] == v["as_of"].max()) & v["location"].isin(run_config.states) & v["inc"].notna(), "wk_end_date"
+    ]
+    latest = latest_release.max()
+    if pd.isna(latest) or latest < expected:
+        actual = "no non-NaN rows" if pd.isna(latest) else pd.Timestamp(latest).date()
+        raise ValueError(
+            f"nhsn data are not current for ref_date={run_config.ref_date}: expected a value for the week ending "
+            f"{expected.date()}, but the latest week with data is {actual}. Set RunConfig.max_data_lag_weeks=None to "
+            f"skip this check."
+        )
+
+
 @dataclass
 class PeakInputs:
     """Data available on the reference date."""
@@ -94,6 +118,7 @@ class PeakModel(ABC):
         run_config.validate()
         _raise_if_samples_requested(run_config)
         inputs = self.load_inputs(run_config.ref_date)
+        _raise_if_stale(inputs, run_config)
         preds_df = self.forecast(inputs, run_config)
         save_path = build_save_path(root=run_config.output_root, run_config=run_config, model_config=self.model_config)
         preds_df.to_csv(save_path, index=False, na_rep="NA")

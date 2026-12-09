@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `PeakGBQRModelConfig.size_init` (default `"quantile"`, LightGBM's default): with `"median"`, the peak-size quantile regressions for levels above 0.5 boost from the median of z in each bag's training rows instead of from their own unconditional quantile. Training rows replay whole seasons, so the upper unconditional quantiles are dominated by early-season rows with large remaining growth; with `"quantile"` the upper peak-size quantiles stay several times the running maximum after the peak. Levels at or below 0.5 and the timing model are unchanged
+- `PeakGBQRModelConfig.size_learning_rate` (default `None`, i.e. `learning_rate`): learning rate for the peak-size models only
+
+### Changed
+- **Behavior change:** peak models' `run()` now applies `RunConfig.max_data_lag_weeks` (default `1`) like `IDModel.run()`: it raises if the latest NHSN release has no value for the week ending `ref_date` minus that many weeks in any requested location. `forecast()` (used for hindcasts) does not check
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

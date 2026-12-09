@@ -372,3 +372,85 @@ def test_reusing_fit_with_different_data_warns(tmp_path):
     # different training series: the fit is still reused, with a warning
     with pytest.warns(UserWarning, match="reusing the fit"):
         model.fit(inputs.data.loc[inputs.data["location"] != "02"], "2026/27", Q_LEVELS)
+
+
+def _gbqr_model(**kwargs):
+    cfg = PeakGBQRModelConfig(
+        model_name="peak_gbqr",
+        supplementary_sources=[SourceType.ILINET],
+        num_revision_draws=20,
+        num_bags=2,
+        n_estimators=10,
+        progress_bar=False,
+        **kwargs,
+    )
+    return PeakGBQRModel(cfg)
+
+
+def test_size_init_median(tmp_path):
+    """size_init="median" changes only the upper levels' models; the lower levels and the timing model are unchanged."""
+    ref_date = datetime.date(2026, 12, 19)
+    run_config = _run_config(ref_date, tmp_path)
+    inputs = _synthetic_inputs(ref_date)
+    default, median = _gbqr_model(), _gbqr_model(size_init="median")
+    fit, train_rows = PeakGBQRModel._fit, []
+
+    def spy(self, rows):
+        train_rows.append(rows)
+        fit(self, rows)
+
+    with patch.object(PeakGBQRModel, "_fit", spy):
+        a, b = default.forecast(inputs, run_config), median.forecast(inputs, run_config)
+
+    upper = np.asarray(Q_LEVELS) > 0.5
+    x = default._design(train_rows[0], default._size_features)
+    for bag_a, bag_b, init in zip(default._size_models, median._size_models, median._size_init):
+        for q_ind in np.flatnonzero(~upper):
+            assert np.array_equal(bag_a[q_ind].predict(x), bag_b[q_ind].predict(x))
+        # the upper levels start from one constant, the median of z in the bag's rows
+        assert np.all(init[~upper] == 0) and np.unique(init[upper]).size == 1
+    assert all(np.all(init == 0) for init in default._size_init)
+
+    pmf = a["output_type"] == "pmf"
+    pd.testing.assert_frame_equal(a.loc[pmf], b.loc[pmf])
+    size = ~pmf
+    assert not np.array_equal(a.loc[size, "value"], b.loc[size, "value"])
+
+
+def test_size_learning_rate_applies_to_size_models_only():
+    model = _gbqr_model(size_learning_rate=0.1)
+    assert model._size_lgb_params(1)["learning_rate"] == 0.1
+    assert model._lgb_params(1)["learning_rate"] == model.model_config.learning_rate
+    assert _gbqr_model()._size_lgb_params(1) == _gbqr_model()._lgb_params(1)
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        (dict(size_init="zero"), "size_init must be"),
+        (dict(size_learning_rate=0.0), "size_learning_rate must be positive"),
+    ],
+)
+def test_invalid_size_options_are_rejected(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        PeakGBQRModelConfig(model_name="peak_gbqr", **kwargs)
+
+
+def test_run_raises_on_stale_nhsn_data(tmp_path):
+    ref_date = datetime.date(2026, 12, 19)
+    inputs = _synthetic_inputs(ref_date)
+    # the synthetic latest release ends two weeks before ref_date
+    v = inputs.vintages
+    assert v.loc[v["as_of"] == v["as_of"].max(), "wk_end_date"].max() == pd.Timestamp(ref_date) - pd.Timedelta(days=14)
+    model = _baseline_model()
+
+    def run(max_data_lag_weeks):
+        run_config = _run_config(ref_date, tmp_path)
+        run_config.max_data_lag_weeks = max_data_lag_weeks
+        with patch.object(model, "load_inputs", return_value=inputs):
+            model.run(run_config)
+
+    with pytest.raises(ValueError, match="nhsn data are not current.*week ending 2026-12-12.*is 2026-12-05"):
+        run(1)  # the default
+    run(2)
+    run(None)  # check off

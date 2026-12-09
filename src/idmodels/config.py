@@ -265,3 +265,18 @@ class PeakGBQRModelConfig(PeakModelConfig):
     n_estimators: int = 100
     learning_rate: float = 0.05
     min_child_samples: int = 50
+    # starting point from which the peak-size quantile regressions boost. "quantile" (LightGBM's default): each level
+    # starts from its own unconditional quantile of z. "median": the levels above 0.5 start from the median of z in
+    # the bag's training rows. Training rows replay whole seasons, so the upper unconditional quantiles are dominated
+    # by early-season rows with large remaining growth, and with "quantile" the upper levels stay far above the
+    # running maximum after the peak; "median" lets them come down. Levels at or below 0.5 are unaffected.
+    size_init: str = "quantile"
+    # learning rate for the peak-size models only (None: learning_rate)
+    size_learning_rate: float | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.size_init not in ("quantile", "median"):
+            raise ValueError(f"size_init must be 'quantile' or 'median', not {self.size_init!r}")
+        if self.size_learning_rate is not None and self.size_learning_rate <= 0:
+            raise ValueError(f"size_learning_rate must be positive, not {self.size_learning_rate}")
