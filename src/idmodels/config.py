@@ -271,7 +271,8 @@ class PeakGBQRModelConfig(PeakModelConfig):
     # by early-season rows with large remaining growth, and with "quantile" the upper levels stay far above the
     # running maximum after the peak; "median" lets them come down. Levels at or below 0.5 are unaffected.
     size_init: str = "quantile"
-    # learning rate for the peak-size models only (None: learning_rate)
+    # learning rate for the peak-size models only: any positive number, or None to use the value of learning_rate above.
+    # The timing model always uses learning_rate.
     size_learning_rate: float | None = None
 
     def __post_init__(self):
