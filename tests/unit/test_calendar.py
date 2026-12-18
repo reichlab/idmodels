@@ -153,6 +153,8 @@ def test_fit_and_predict_passes_calendar_params_to_sarix():
     ["new_year+1", "christmas+2"],
     ["christmas", "christmas+0"],
     ["new_year-1", "christmas"],
+    ["thanksgiving", "christmas-4"],  # the same week in some years only
+    ["thanksgiving+1", "christmas-4"],
 ])
 def test_config_rejects_aliased_holidays(holidays):
     with pytest.raises(ValueError, match="same week"):
@@ -177,9 +179,9 @@ def test_fit_and_predict_interleaved_locations():
     m.assert_not_called()
 
 
-def test_fit_and_predict_converts_string_calendar_pooling():
+def test_fit_and_predict_passes_string_calendar_pooling_as_enum():
     model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling="unshared"))
     assert model.model_config.calendar_pooling is PoolingStrategy.UNSHARED
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         model._fit_and_predict(_df().assign(agg_level="state"), ["inc_trans_cs"], _run_config(4))
-    assert m.call_args.kwargs["calendar_pooling"] == "unshared"
+    assert m.call_args.kwargs["calendar_pooling"] is PoolingStrategy.UNSHARED

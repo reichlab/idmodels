@@ -1,4 +1,5 @@
 import datetime
+import itertools
 import warnings
 from abc import ABC
 from dataclasses import dataclass, field
@@ -11,7 +12,7 @@ from iddata.enums import (
     SourceType,  # re-exported for callers: from idmodels.config import SourceType
 )
 
-from idmodels.calendar import canonical_holiday_spec
+from idmodels.calendar import holiday_week_ends
 
 SMH_UNUSED_WHEN_FITTING_SEPARATELY = (
     "SMH is a source but fit_locations_separately=True: SMH data will not be used for fitting, since "
@@ -156,12 +157,15 @@ class SARIXModelConfig(ModelConfig):
         if self.calendar_holidays:
             if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
                 raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")
-            # e.g. "new_year" and "christmas+1": always the same week, which calendar_labels would reject after
-            # the data load
-            canonical = [canonical_holiday_spec(spec) for spec in self.calendar_holidays]
-            if len(set(canonical)) != len(canonical):
-                raise ValueError(f"calendar_holidays has specs that always fall in the same week (new_year is "
-                                 f"christmas+1), got {self.calendar_holidays}")
+            # calendar_labels rejects specs that share a week, but only after the data load. Some pairs always do
+            # (new_year and christmas+1), others only in some years (thanksgiving and christmas-4), so check a
+            # wide range of years here
+            years = range(2000, 2101)
+            weeks = {spec: set(holiday_week_ends(spec, years)) for spec in self.calendar_holidays}
+            for a, b in itertools.combinations(self.calendar_holidays, 2):
+                if weeks[a] & weeks[b]:
+                    raise ValueError(f"calendar_holidays {a!r} and {b!r} fall in the same week in some years, got "
+                                     f"{self.calendar_holidays}")
             if self.calendar_pooling is None:
                 raise ValueError("calendar_pooling must be specified when calendar_holidays is non-empty")
         elif self.calendar_pooling is not None:
