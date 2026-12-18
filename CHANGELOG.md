@@ -8,14 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- SARIX calendar (holiday) effects: `SARIXModelConfig.calendar_holidays` (holiday specs such as `christmas`, `new_year`, `thanksgiving`, optionally shifted by whole weeks, e.g. `christmas-1`; default empty = off; specs that always fall in the same week, such as `new_year` and `christmas+1`, are rejected), `calendar_pooling` (required when `calendar_holidays` is non-empty; `UNSHARED`, `SHARED` or `PARTIAL`), `calendar_effect_sd_prior_scale` and `calendar_effect_mu_prior_scale`. The effects are estimated inside SARIX and are multiplicative on the original scale; idmodels passes the week labels and the scale of `inc_trans_cs` (`input_power` 1/4 with the fourth-root transform, else 1; `input_center` = `inc_trans_center_factor`). Requires a SARIX version with calendar effects
-- `idmodels.calendar.calendar_labels()`: integer holiday labels for Saturday week-ending dates
+- SARIX calendar (holiday) effects: `SARIXModelConfig.calendar_holidays` (holiday specs such as `christmas`, `new_year`, `thanksgiving`, optionally shifted by whole weeks, e.g. `christmas-1`; default empty = off; specs that fall in the same week in any year, such as `new_year` and `christmas+1`, or `thanksgiving` and `christmas-4`, are rejected), `calendar_pooling` (required when `calendar_holidays` is non-empty; `UNSHARED`, `SHARED` or `PARTIAL`), `calendar_effect_sd_prior_scale` and `calendar_effect_mu_prior_scale`. The effects are estimated inside SARIX and are multiplicative on the original scale; idmodels passes the week labels and the scale of `inc_trans_cs` (`input_power` 1/4 with the fourth-root transform, else 1; `input_center` = `inc_trans_center_factor`). Requires a SARIX version with calendar effects
+- `idmodels.calendar_effects.calendar_labels()`: integer holiday labels for Saturday week-ending dates
 - SARIX t-distributed innovations: `SARIXModelConfig.innovation_dist` (`"normal"`, the default, or `"t"`), `innovation_df_pooling` (required with `"t"`; `UNSHARED`, `SHARED` or `PARTIAL`) and `innovation_df_prior_scale`, passed to SARIX only with `"t"`. Requires a SARIX version with t innovations
 - `SARIXModel.sarix_fit`, `fit_unique_ids` and `fit_wk_end_dates`: the last run's SARIX fit, for inspection
 - `SARIXModelConfig.PARTIAL_POOLING_FIELDS`: the pooling fields that accept `PoolingStrategy.PARTIAL` (`intercept_pooling`, `calendar_pooling` and `innovation_df_pooling`)
 
 ### Changed
 - SARIX raises an error before fitting if locations do not all have the same weeks or their rows are not contiguous, since the reshape into SARIX's batches would misalign them
+
+## [3.1.0] - 2026-12-15
+
+### Added
+- `PeakGBQRModelConfig.size_init` (default `"quantile"`, LightGBM's default): with `"median"`, the peak-size quantile regressions for levels above 0.5 boost from the median of z in each bag's training rows instead of from their own unconditional quantile. Training rows replay whole seasons, so the upper unconditional quantiles are dominated by early-season rows with large remaining growth; with `"quantile"` the upper peak-size quantiles stay several times the running maximum after the peak. Levels at or below 0.5 and the timing model are unchanged
+- `PeakGBQRModelConfig.size_learning_rate` (default `None`): LightGBM learning rate (how much each successive tree adjusts the prediction; larger values move further from the starting point in a given number of trees) for the peak-size models only. Set it to any positive number (e.g. `0.1`) to give the peak-size models their own learning rate, or leave it as `None` to have them use the value of the existing `PeakGBQRModelConfig.learning_rate` setting (default `0.05`), as before. The peak-timing model always uses `learning_rate`
+
+### Changed
+- **Behavior change:** peak models' `run()` now applies `RunConfig.max_data_lag_weeks` (default `1`) the same way `IDModel.run()` has since 3.0.0: it raises if the newest current-season week with a value in the latest NHSN release, across the requested locations, is older than the week ending `ref_date` minus that many weeks. Individual locations behind that week get a warning and are forecast from their latest reported week, as before; locations with no current-season data are left to `drop_missing_locations`. `forecast()` (used for hindcasts) does not check. Peak runs that previously succeeded on a stale release now fail unless `max_data_lag_weeks=None`
 
 ## [3.0.0] - 2026-12-03
 

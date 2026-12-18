@@ -6,8 +6,9 @@ date is on or after the holiday and less than 7 days after it, i.e. the Sunday-S
 
 Holidays are named by strings of the form "<name>" or "<name>+<k>" / "<name>-<k>", where the suffix shifts the
 labelled week by k weeks (e.g. "new_year+1" is the week after the New Year week, to capture rebounds). Each
-distinct string gets its own calendar label, 1, 2, ..., in the order given. Jan 1 is always 7 days after Dec 25, so
-"new_year" is the same week as "christmas+1", and specs that name the same week cannot be combined.
+distinct string gets its own calendar label, 1, 2, ..., in the order given. Specs that name the same week in any year
+cannot be combined, e.g. "new_year" and "christmas+1" (Jan 1 is always 7 days after Dec 25) or "thanksgiving" and
+"christmas-4" (the same week in some years).
 """
 
 import datetime
@@ -40,17 +41,6 @@ def parse_holiday_spec(spec: str) -> tuple[str, int]:
         raise ValueError(f"invalid holiday spec {spec!r}: expected '<name>' or '<name>+<k>' with name in "
                          f"{sorted(HOLIDAYS)}")
     return m["name"], int(m["shift"] or 0)
-
-
-def canonical_holiday_spec(spec: str) -> tuple[str, int]:
-    """
-    (name, shift) for a holiday spec, with specs that always label the same week mapped to the same value, e.g.
-    "christmas" and "christmas+0", or "new_year+k" and "christmas+(k+1)" (Jan 1 is always 7 days after Dec 25).
-    """
-    name, shift = parse_holiday_spec(spec)
-    if name == "new_year":
-        return "christmas", shift + 1
-    return name, shift
 
 
 def holiday_week_end(holiday_date: datetime.date) -> datetime.date:

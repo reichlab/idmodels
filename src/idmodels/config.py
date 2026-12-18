@@ -1,4 +1,5 @@
 import datetime
+import itertools
 import warnings
 from abc import ABC
 from dataclasses import dataclass, field
@@ -11,7 +12,7 @@ from iddata.enums import (
     SourceType,  # re-exported for callers: from idmodels.config import SourceType
 )
 
-from idmodels.calendar import canonical_holiday_spec
+from idmodels.calendar_effects import holiday_week_ends
 
 SMH_UNUSED_WHEN_FITTING_SEPARATELY = (
     "SMH is a source but fit_locations_separately=True: SMH data will not be used for fitting, since "
@@ -127,8 +128,10 @@ class SARIXModelConfig(ModelConfig):
     include_intercept: bool = False
     intercept_pooling: PoolingStrategy | None = None
     # calendar (holiday) effects: holiday specs such as ["thanksgiving", "christmas", "new_year", "new_year+1"]
-    # (see idmodels.calendar), each getting its own multiplicative effect on the target. Empty means no calendar
-    # effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or PARTIAL)
+    # (see idmodels.calendar_effects), each getting its own multiplicative effect on the target. Empty means no
+    # calendar effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or
+    # PARTIAL). Only the target gets calendar effects: a holiday dip in a covariate in x (e.g. NSSP as a covariate
+    # for NHSN) enters the autoregressive terms unadjusted
     calendar_holidays: list[str] = field(default_factory=list)
     calendar_pooling: PoolingStrategy | None = None
     calendar_effect_sd_prior_scale: float = 1.0
@@ -169,12 +172,15 @@ class SARIXModelConfig(ModelConfig):
         if self.calendar_holidays:
             if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
                 raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")
-            # e.g. "new_year" and "christmas+1": always the same week, which calendar_labels would reject after
-            # the data load
-            canonical = [canonical_holiday_spec(spec) for spec in self.calendar_holidays]
-            if len(set(canonical)) != len(canonical):
-                raise ValueError(f"calendar_holidays has specs that always fall in the same week (new_year is "
-                                 f"christmas+1), got {self.calendar_holidays}")
+            # calendar_labels rejects specs that share a week, but only after the data load. Some pairs always do
+            # (new_year and christmas+1), others only in some years (thanksgiving and christmas-4), so check a
+            # wide range of years here
+            years = range(2000, 2101)
+            weeks = {spec: set(holiday_week_ends(spec, years)) for spec in self.calendar_holidays}
+            for a, b in itertools.combinations(self.calendar_holidays, 2):
+                if weeks[a] & weeks[b]:
+                    raise ValueError(f"calendar_holidays {a!r} and {b!r} fall in the same week in some years, got "
+                                     f"{self.calendar_holidays}")
             if self.calendar_pooling is None:
                 raise ValueError("calendar_pooling must be specified when calendar_holidays is non-empty")
         elif self.calendar_pooling is not None:
@@ -305,3 +311,19 @@ class PeakGBQRModelConfig(PeakModelConfig):
     n_estimators: int = 100
     learning_rate: float = 0.05
     min_child_samples: int = 50
+    # starting point from which the peak-size quantile regressions boost. "quantile" (LightGBM's default): each level
+    # starts from its own unconditional quantile of z. "median": the levels above 0.5 start from the median of z in
+    # the bag's training rows. Training rows replay whole seasons, so the upper unconditional quantiles are dominated
+    # by early-season rows with large remaining growth, and with "quantile" the upper levels stay far above the
+    # running maximum after the peak; "median" lets them come down. Levels at or below 0.5 are unaffected.
+    size_init: str = "quantile"
+    # learning rate for the peak-size models only: any positive number, or None to use the value of learning_rate above.
+    # The timing model always uses learning_rate.
+    size_learning_rate: float | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.size_init not in ("quantile", "median"):
+            raise ValueError(f"size_init must be 'quantile' or 'median', not {self.size_init!r}")
+        if self.size_learning_rate is not None and self.size_learning_rate <= 0:
+            raise ValueError(f"size_learning_rate must be positive, not {self.size_learning_rate}")
