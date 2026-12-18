@@ -1,14 +1,18 @@
 import datetime
+import itertools
 import warnings
 from abc import ABC
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import ClassVar
 
 from iddata.enums import (
     Disease,  # used internally for RunConfig.disease; import from iddata.enums directly in callers
     SourceType,  # re-exported for callers: from idmodels.config import SourceType
 )
+
+from idmodels.calendar_effects import holiday_week_ends
 
 SMH_UNUSED_WHEN_FITTING_SEPARATELY = (
     "SMH is a source but fit_locations_separately=True: SMH data will not be used for fitting, since "
@@ -25,7 +29,8 @@ class PowerTransform(str, Enum):
 class PoolingStrategy(str, Enum):
     UNSHARED = "unshared"
     SHARED = "shared"
-    # only valid for SARIXModelConfig.intercept_pooling: separate intercepts per location, shrunk toward a learned mean
+    # separate values per location, shrunk toward a learned mean; only valid for the SARIXModelConfig fields in
+    # SARIXModelConfig.PARTIAL_POOLING_FIELDS
     PARTIAL = "partial"
 
 
@@ -122,6 +127,18 @@ class SARIXModelConfig(ModelConfig):
     # (UNSHARED, SHARED, or PARTIAL) and must be None otherwise
     include_intercept: bool = False
     intercept_pooling: PoolingStrategy | None = None
+    # calendar (holiday) effects: holiday specs such as ["thanksgiving", "christmas", "new_year", "new_year+1"]
+    # (see idmodels.calendar_effects), each getting its own multiplicative effect on the target. Empty means no
+    # calendar effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or
+    # PARTIAL). Only the target gets calendar effects: a holiday dip in a covariate in x (e.g. NSSP as a covariate
+    # for NHSN) enters the autoregressive terms unadjusted
+    calendar_holidays: list[str] = field(default_factory=list)
+    calendar_pooling: PoolingStrategy | None = None
+    calendar_effect_sd_prior_scale: float = 1.0
+    calendar_effect_mu_prior_scale: float = 1.0
+
+    # pooling fields that accept PoolingStrategy.PARTIAL
+    PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling")
 
     def __post_init__(self):
         super().__post_init__()
@@ -130,19 +147,35 @@ class SARIXModelConfig(ModelConfig):
             if value is None:
                 continue
             value = PoolingStrategy(value)
-            if value is PoolingStrategy.PARTIAL and name != "intercept_pooling":
+            if value is PoolingStrategy.PARTIAL and name not in self.PARTIAL_POOLING_FIELDS:
                 raise ValueError(f"{name} must be PoolingStrategy.UNSHARED or PoolingStrategy.SHARED, got PARTIAL; "
-                                 "PARTIAL is only supported for intercept_pooling.")
+                                 f"PARTIAL is only supported for {', '.join(self.PARTIAL_POOLING_FIELDS)}.")
             setattr(self, name, value)
 
         if self.include_intercept and self.intercept_pooling is None:
             raise ValueError("intercept_pooling must be set when include_intercept is True.")
         if not self.include_intercept and self.intercept_pooling is not None:
             raise ValueError("intercept_pooling must be None when include_intercept is False.")
+        if self.calendar_holidays:
+            if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
+                raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")
+            # calendar_labels rejects specs that share a week, but only after the data load. Some pairs always do
+            # (new_year and christmas+1), others only in some years (thanksgiving and christmas-4), so check a
+            # wide range of years here
+            years = range(2000, 2101)
+            weeks = {spec: set(holiday_week_ends(spec, years)) for spec in self.calendar_holidays}
+            for a, b in itertools.combinations(self.calendar_holidays, 2):
+                if weeks[a] & weeks[b]:
+                    raise ValueError(f"calendar_holidays {a!r} and {b!r} fall in the same week in some years, got "
+                                     f"{self.calendar_holidays}")
+            if self.calendar_pooling is None:
+                raise ValueError("calendar_pooling must be specified when calendar_holidays is non-empty")
+        elif self.calendar_pooling is not None:
+            raise ValueError("calendar_pooling should not be specified when calendar_holidays is empty")
 
     def _pooling_fields(self) -> list[str]:
         """Names of the pooling fields to validate, extended by subclasses."""
-        return ["theta_pooling", "sigma_pooling", "intercept_pooling"]
+        return ["theta_pooling", "sigma_pooling", "intercept_pooling", "calendar_pooling"]
 
 
 @dataclass
