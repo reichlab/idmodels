@@ -12,7 +12,7 @@ from iddata.enums import (
     SourceType,  # re-exported for callers: from idmodels.config import SourceType
 )
 
-from idmodels.calendar import holiday_week_ends
+from idmodels.calendar_effects import holiday_week_ends
 
 SMH_UNUSED_WHEN_FITTING_SEPARATELY = (
     "SMH is a source but fit_locations_separately=True: SMH data will not be used for fitting, since "
@@ -128,8 +128,10 @@ class SARIXModelConfig(ModelConfig):
     include_intercept: bool = False
     intercept_pooling: PoolingStrategy | None = None
     # calendar (holiday) effects: holiday specs such as ["thanksgiving", "christmas", "new_year", "new_year+1"]
-    # (see idmodels.calendar), each getting its own multiplicative effect on the target. Empty means no calendar
-    # effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or PARTIAL)
+    # (see idmodels.calendar_effects), each getting its own multiplicative effect on the target. Empty means no
+    # calendar effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or
+    # PARTIAL). Only the target gets calendar effects: a holiday dip in a covariate in x (e.g. NSSP as a covariate
+    # for NHSN) enters the autoregressive terms unadjusted
     calendar_holidays: list[str] = field(default_factory=list)
     calendar_pooling: PoolingStrategy | None = None
     calendar_effect_sd_prior_scale: float = 1.0
