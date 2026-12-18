@@ -139,7 +139,6 @@ class SARIXModelConfig(ModelConfig):
     innovation_dist: str = "normal"
     innovation_df_pooling: PoolingStrategy | None = None
     innovation_df_prior_scale: float = 10.0
-    innovation_df_sd_prior_scale: float = 1.0
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",

@@ -60,11 +60,9 @@ def test_extra_sarix_params_normal():
     (PoolingStrategy.PARTIAL, "partial"),
 ])
 def test_extra_sarix_params_t(pooling, expected):
-    model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0,
-                               innovation_df_sd_prior_scale=0.5))
+    model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0))
     assert model._get_extra_sarix_params(_df(), _run_config()) == {
-        "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0,
-        "innovation_df_sd_prior_scale": 0.5}
+        "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0}
 
 
 def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
@@ -78,7 +76,6 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
     assert kw["innovation_dist"] == "t"
     assert kw["innovation_df_pooling"] == "partial"
     assert kw["innovation_df_prior_scale"] == 10.0
-    assert kw["innovation_df_sd_prior_scale"] == 1.0
     assert kw["calendar_pooling"] == "shared" and kw["calendar_labels"].shape == (11, 1)
     assert kw["fourier_K"] == 2
 
