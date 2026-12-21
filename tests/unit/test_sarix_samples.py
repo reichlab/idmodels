@@ -1,7 +1,16 @@
 import numpy as np
 import pytest
 
-from idmodels.sarix import _draws_to_samples_df, _drop_non_finite_draws, _select_draw_indices
+from idmodels.sarix import _draws_to_samples_df, _select_draw_indices, _warn_implausible_draws
+from idmodels.sarix import _drop_non_finite_draws as _drop_non_finite_draws_impl
+
+
+def _drop_non_finite_draws(draws, unique_ids, num_sample_forecasts, quantiles, max_share=0.01,
+                           min_draws_for_quantiles=100, sigma_level=False):
+    """_drop_non_finite_draws with the SARIXModelConfig defaults for its thresholds."""
+    return _drop_non_finite_draws_impl(draws, unique_ids, num_sample_forecasts, quantiles=quantiles,
+                                       max_share=max_share, min_draws_for_quantiles=min_draws_for_quantiles,
+                                       sigma_level=sigma_level)
 
 
 def test_select_draw_indices_is_reproducible_and_without_replacement():
@@ -75,3 +84,43 @@ def test_drop_non_finite_draws_needs_enough_finite_draws_for_quantiles():
         _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True)
     with pytest.warns(UserWarning, match="1 of 100"):  # samples only: no floor
         assert len(_drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=False)) == 99
+
+
+def test_drop_non_finite_draws_mentions_sigma_level_only_when_on():
+    draws = np.zeros((200, 1, 2))
+    draws[0, 0, 0] = np.nan
+    with pytest.warns(UserWarning, match="Check the input data for missing") as record:
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True)
+    assert "sigma_level" not in str(record[0].message)
+    with pytest.warns(UserWarning, match=r"missing.*level-dependent innovation sd \(sigma_level\)"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True, sigma_level=True)
+
+
+def test_drop_non_finite_draws_uses_given_thresholds():
+    draws = np.zeros((100, 1, 2))
+    draws[:3, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="more than the 1%"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=False)
+    with pytest.warns(UserWarning, match="3 of 100"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True, max_share=0.05, min_draws_for_quantiles=90)
+    with pytest.raises(ValueError, match="at least 98"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True, max_share=0.05, min_draws_for_quantiles=98)
+
+
+def test_warn_implausible_draws_compares_before_the_power_transform():
+    # power 1/4: with center 1 and largest observed value 1 (u_max = 2**4 / a**4), u = 5 * u_max is reached at
+    # draw + 1 = 5**0.25 * 2
+    bound = 5**0.25 * 2 - 1
+    draws = np.zeros((4, 2, 3))
+    draws[1, 0, 2] = bound + 0.01
+    draws[2, 0, 0] = bound - 0.01
+    draws[3, 1, 1] = bound + 0.01
+    with pytest.warns(UserWarning, match=r"2 of 4 .* more than 5 times .* a \(1\), b \(1\)"):
+        _warn_implausible_draws(draws, np.array(["a", "b"]), max_obs=np.array([1.0, 1.0]),
+                                center=np.array([1.0, 1.0]), power=0.25, multiple=5.0)
+
+
+def test_warn_implausible_draws_silent_below_bound(recwarn):
+    _warn_implausible_draws(np.zeros((4, 1, 3)), np.array(["a"]), max_obs=np.array([0.0]), center=np.array([0.5]),
+                            power=0.25, multiple=5.0)
+    assert not recwarn.list

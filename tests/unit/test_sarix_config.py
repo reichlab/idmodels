@@ -64,3 +64,25 @@ def test_intercept_pooling_requires_include_intercept():
 def test_invalid_pooling_value_raises():
     with pytest.raises(ValueError, match="'pooled' is not a valid PoolingStrategy"):
         _make_config(theta_pooling="pooled")
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"max_non_finite_draw_share": -0.1}, "max_non_finite_draw_share must be between 0 and 1"),
+    ({"max_non_finite_draw_share": 1.5}, "max_non_finite_draw_share must be between 0 and 1"),
+    ({"max_non_finite_draw_share": float("nan")}, "max_non_finite_draw_share must be between 0 and 1"),
+    ({"min_finite_draws_for_quantiles": 0}, "min_finite_draws_for_quantiles must be a positive integer"),
+    ({"min_finite_draws_for_quantiles": 10.5}, "min_finite_draws_for_quantiles must be a positive integer"),
+    ({"min_finite_draws_for_quantiles": True}, "min_finite_draws_for_quantiles must be a positive integer"),
+    ({"implausible_draw_multiple": 0.0}, "implausible_draw_multiple must be positive and finite or None"),
+    ({"implausible_draw_multiple": float("inf")}, "implausible_draw_multiple must be positive and finite or None"),
+])
+def test_draw_check_thresholds_validated(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        _make_config(SARIXModelConfig, **kwargs)
+
+
+def test_draw_check_thresholds_defaults_and_off():
+    config = _make_config(SARIXModelConfig)
+    assert (config.max_non_finite_draw_share, config.min_finite_draws_for_quantiles,
+            config.implausible_draw_multiple) == (0.01, 100, 5.0)
+    assert _make_config(SARIXModelConfig, implausible_draw_multiple=None).implausible_draw_multiple is None

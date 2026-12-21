@@ -190,3 +190,34 @@ def test_fit_and_predict_drops_non_finite_draws_before_quantiles():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="2 of 200"):
         preds = SARIXModel(cfg)._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
     assert np.isfinite(preds["value"]).all()
+
+
+def test_fit_and_predict_uses_configured_non_finite_share():
+    def fake(**kwargs):
+        xy = kwargs["xy"]
+        fit = SimpleNamespace(predictions=np.zeros((200, xy.shape[0], kwargs["forecast_horizon"], xy.shape[-1])))
+        fit.predictions[:4, 0, 0, 0] = np.nan  # 2%: above the default 1%
+        return fit
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.raises(ValueError, match="more than the 1%"):
+        SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="4 of 200"):
+        SARIXModel(_config(max_non_finite_draw_share=0.05))._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+
+
+def _fake_with_runaway_draw(**kwargs):
+    xy = kwargs["xy"]
+    fit = SimpleNamespace(predictions=np.zeros((10, xy.shape[0], kwargs["forecast_horizon"], xy.shape[-1])))
+    fit.predictions[0, 1, 3, 0] = 1e6  # finite but far above state01's largest value
+    return fit
+
+
+def test_fit_and_predict_warns_about_implausible_draws():
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_with_runaway_draw), \
+            pytest.warns(UserWarning, match=r"1 of 10 .* more than 5 times .* state01 \(1\)"):
+        SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+
+
+def test_fit_and_predict_implausible_draw_warning_can_be_turned_off(recwarn):
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_with_runaway_draw):
+        SARIXModel(_config(implausible_draw_multiple=None))._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+    assert not [w for w in recwarn.list if "times the location's largest value" in str(w.message)]
