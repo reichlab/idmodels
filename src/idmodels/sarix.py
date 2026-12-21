@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 from iddata.sources.nhsn import NHSNDataSource
@@ -92,6 +94,10 @@ class SARIXModel(IDModel):
         # posterior predictive draws, shape (num_samples * num_chains, n_locations, max_horizon)
         draws = np.asarray(sarix_fit.predictions[..., :, :, 0])
         df_data_last_obs = df.groupby(["unique_id", "agg_level"]).tail(1)
+        # SARIX only warns about non-finite paths (e.g. from sigma_level's feedback); NaN or inf must not reach
+        # the quantiles or samples
+        draws = _drop_non_finite_draws(draws, df_data_last_obs["unique_id"].values, run_config.num_sample_forecasts,
+                                       quantiles=bool(run_config.q_levels))
 
         # quantile and/or sample blocks; RunConfig.validate() ensures at least one is requested
         blocks = []
@@ -227,6 +233,40 @@ def _select_draw_indices(num_draws: int, num_sample_forecasts: int, seed: int) -
     """
     _raise_if_too_few_draws(num_draws, num_sample_forecasts)
     return np.random.default_rng(seed=seed).choice(num_draws, size=num_sample_forecasts, replace=False)
+
+
+# fewest finite draws to compute quantiles from, once non-finite draws have been dropped
+MIN_FINITE_DRAWS_FOR_QUANTILES = 100
+
+
+def _drop_non_finite_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample_forecasts: int,
+                           quantiles: bool) -> np.ndarray:
+    """
+    Drop the posterior predictive draws (first axis of draws, shape (num_draws, n_locations, max_horizon)) that are
+    NaN or inf for any location and horizon, with a warning. A draw is dropped for every location, so samples keep
+    using the same draws across locations. If any draws are dropped, raises if none are left, if fewer are left than
+    num_sample_forecasts, or, when quantiles are requested, if fewer than MIN_FINITE_DRAWS_FOR_QUANTILES are left.
+    """
+    finite = np.isfinite(draws).all(axis=(1, 2))
+    if finite.all():
+        return draws
+    n_bad, n_draws = int((~finite).sum()), len(finite)
+    bad_ids = unique_ids[~np.isfinite(draws).all(axis=(0, 2))]
+    msg = (f"{n_bad} of {n_draws} SARIX posterior predictive draws have NaN or inf forecasts (in "
+           f"{', '.join(map(str, bad_ids))}), possibly from the feedback of the level-dependent innovation sd "
+           f"(sigma_level). Check the fit (divergences, convergence) or use a shorter forecast horizon.")
+    if n_bad == n_draws:
+        raise ValueError(msg)
+    n_finite = n_draws - n_bad
+    if n_finite < num_sample_forecasts:
+        raise ValueError(f"{msg} The {n_finite} finite draws are fewer than num_sample_forecasts "
+                         f"({num_sample_forecasts}).")
+    if quantiles and n_finite < MIN_FINITE_DRAWS_FOR_QUANTILES:
+        raise ValueError(f"{msg} The {n_finite} finite draws are too few to compute quantiles from (at least "
+                         f"{MIN_FINITE_DRAWS_FOR_QUANTILES} are needed).")
+    warnings.warn(f"{msg} Dropping them for all locations: quantiles and samples come from the "
+                  f"{n_finite} finite draws, which understates the upper tail.", stacklevel=2)
+    return draws[finite]
 
 
 def _raise_if_too_few_draws(num_draws: int, num_sample_forecasts: int) -> None:

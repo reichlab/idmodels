@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from idmodels.sarix import _draws_to_samples_df, _select_draw_indices
+from idmodels.sarix import _draws_to_samples_df, _drop_non_finite_draws, _select_draw_indices
 
 
 def test_select_draw_indices_is_reproducible_and_without_replacement():
@@ -32,3 +32,41 @@ def test_draws_to_samples_df_uses_same_draw_for_every_location():
         assert row["value"] == expected
     assert sorted(samples_df["sample_index"].unique()) == [0, 1]
     assert sorted(samples_df["horizon"].unique()) == [1, 2, 3, 4]
+
+
+def test_drop_non_finite_draws_keeps_finite_draws_unchanged():
+    draws = np.arange(24.0).reshape(4, 2, 3)
+    assert _drop_non_finite_draws(draws, np.array(["a", "b"]), 4, quantiles=True) is draws
+
+
+def test_drop_non_finite_draws_drops_draw_for_every_location_and_warns():
+    draws = np.arange(24.0).reshape(4, 2, 3)
+    draws[1, 0, 2] = np.nan
+    draws[3, 1, 0] = np.inf
+    with pytest.warns(UserWarning, match=r"2 of 4 SARIX posterior predictive draws have NaN or inf forecasts \(in a, b\)"):
+        kept = _drop_non_finite_draws(draws, np.array(["a", "b"]), 2, quantiles=False)
+    np.testing.assert_array_equal(kept, draws[[0, 2]])
+
+
+def test_drop_non_finite_draws_raises_when_none_finite():
+    with pytest.raises(ValueError, match="2 of 2 SARIX posterior predictive draws"):
+        _drop_non_finite_draws(np.full((2, 1, 3), np.nan), np.array(["a"]), 0, quantiles=False)
+
+
+def test_drop_non_finite_draws_raises_when_too_few_for_samples():
+    draws = np.zeros((3, 1, 2))
+    draws[0, 0, 0] = np.inf
+    with pytest.raises(ValueError, match=r"The 2 finite draws are fewer than num_sample_forecasts \(3\)"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 3, quantiles=False)
+
+
+def test_drop_non_finite_draws_needs_enough_finite_draws_for_quantiles():
+    draws = np.zeros((101, 1, 2))
+    draws[0, 0, 0] = np.nan
+    with pytest.warns(UserWarning, match="1 of 101"):
+        assert len(_drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True)) == 100
+    draws[1, 0, 1] = np.inf
+    with pytest.raises(ValueError, match=r"The 99 finite draws are too few to compute quantiles from \(at least 100"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True)
+    with pytest.warns(UserWarning, match="2 of 101"):  # samples only: no minimum
+        assert len(_drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=False)) == 99

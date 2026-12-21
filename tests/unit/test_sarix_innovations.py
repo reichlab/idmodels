@@ -146,3 +146,16 @@ def test_fit_and_predict_default_passes_no_sigma_level_params():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
     assert not any(k.startswith("sigma_level") for k in m.call_args.kwargs)
+
+
+def test_fit_and_predict_drops_non_finite_draws_before_quantiles():
+    def fake(**kwargs):
+        xy = kwargs["xy"]
+        fit = SimpleNamespace(predictions=np.zeros((102, xy.shape[0], kwargs["forecast_horizon"], xy.shape[-1])))
+        fit.predictions[0, 1, 3, 0] = np.inf  # one path of state01 blows up at the last horizon
+        fit.predictions[1, 0, 2, 0] = np.nan
+        return fit
+    cfg = _config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED)
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="2 of 102"):
+        preds = SARIXModel(cfg)._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+    assert np.isfinite(preds["value"]).all()

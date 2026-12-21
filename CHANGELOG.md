@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - SARIX raises an error before fitting if locations do not all have the same weeks or their rows are not contiguous, since the reshape into SARIX's batches would misalign them
+- SARIX drops posterior predictive draws that are NaN or inf for any location and horizon (as `sigma_level`'s feedback can produce), with a warning, before computing quantiles and samples; it raises if no draws are left, too few for `num_sample_forecasts`, or, when quantiles are requested, fewer than 100. SARIX itself only warns, so these values could otherwise reach the output
 
 ## [3.1.0] - 2026-12-15
 
