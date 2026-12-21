@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from idmodels.config import (
+    InnovationDistribution,
     PoolingStrategy,
     PowerTransform,
     RunConfig,
@@ -45,15 +46,20 @@ def test_config_validation():
     with pytest.raises(ValueError, match="innovation_dist must be"):
         _config(innovation_dist="cauchy")
     with pytest.raises(ValueError, match="innovation_df_pooling must be specified"):
-        _config(innovation_dist="t")
+        _config(innovation_dist=InnovationDistribution.T)
     with pytest.raises(ValueError, match="should not be specified"):
         _config(innovation_df_pooling=PoolingStrategy.SHARED)
 
 
 def test_config_sarix_params_normal():
     params = SARIXModel(_config())._config_sarix_params()
-    assert params["innovation_dist"] == "normal"
+    assert params["innovation_dist"] is InnovationDistribution.NORMAL
     assert "innovation_df_pooling" not in params
+
+
+def test_config_converts_innovation_dist_string_to_enum():
+    cfg = _config(innovation_dist="t", innovation_df_pooling=PoolingStrategy.SHARED)
+    assert cfg.innovation_dist is InnovationDistribution.T
 
 
 @pytest.mark.parametrize("pooling, expected", [
@@ -62,7 +68,8 @@ def test_config_sarix_params_normal():
     (PoolingStrategy.PARTIAL, "partial"),
 ])
 def test_config_sarix_params_t(pooling, expected):
-    model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0))
+    model = SARIXModel(_config(innovation_dist=InnovationDistribution.T, innovation_df_pooling=pooling,
+                               innovation_df_prior_scale=5.0))
     params = model._config_sarix_params()
     assert {k: v for k, v in params.items() if k.startswith("innovation")} == {
         "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0}
@@ -72,11 +79,11 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
     """The Fourier model passes the innovation, calendar and Fourier parameters together."""
     cfg = _config(SARIXFourierModelConfig, fourier_K=2, fourier_pooling=PoolingStrategy.SHARED,
                   calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED,
-                  innovation_dist="t", innovation_df_pooling=PoolingStrategy.PARTIAL)
+                  innovation_dist=InnovationDistribution.T, innovation_df_pooling=PoolingStrategy.PARTIAL)
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         SARIXFourierModel(cfg)._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
     kw = m.call_args.kwargs
-    assert kw["innovation_dist"] == "t"
+    assert kw["innovation_dist"] is InnovationDistribution.T
     assert kw["innovation_df_pooling"] == "partial"
     assert kw["innovation_df_prior_scale"] == 10.0
     assert kw["calendar_pooling"] == "shared" and kw["calendar_labels"].shape == (11, 1)
@@ -86,7 +93,7 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
 def test_fit_and_predict_normal_passes_no_df_pooling():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
-    assert m.call_args.kwargs["innovation_dist"] == "normal"
+    assert m.call_args.kwargs["innovation_dist"] is InnovationDistribution.NORMAL
     assert "innovation_df_pooling" not in m.call_args.kwargs
 
 
