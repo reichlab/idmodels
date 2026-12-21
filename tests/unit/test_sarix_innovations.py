@@ -126,6 +126,13 @@ def test_extra_sarix_params_sigma_level(pooling, expected):
         "sigma_level_offset_prior_scale": 3.0}
 
 
+def test_extra_sarix_params_sigma_level_passes_only_prior_scales_that_are_set():
+    model = SARIXModel(_config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED,
+                               sigma_level_offset_prior_scale=3.0))
+    assert model._get_extra_sarix_params(_df(), _run_config()) == {
+        "sigma_level": True, "sigma_level_pooling": "shared", "sigma_level_offset_prior_scale": 3.0}
+
+
 def test_fit_and_predict_passes_sigma_level_with_t_calendar_and_fourier_params():
     """The Fourier model passes the level-dependent sd, innovation, calendar and Fourier parameters together."""
     cfg = _config(SARIXFourierModelConfig, fourier_K=2, fourier_pooling=PoolingStrategy.SHARED,
@@ -137,8 +144,8 @@ def test_fit_and_predict_passes_sigma_level_with_t_calendar_and_fourier_params()
     kw = m.call_args.kwargs
     assert kw["sigma_level"] is True
     assert kw["sigma_level_pooling"] == "shared"
-    assert kw["sigma_level_prior_scale"] is None  # SARIX's data-based default
-    assert kw["sigma_level_offset_prior_scale"] == 2.0
+    # prior scales left as None are not passed, so SARIX's defaults apply
+    assert "sigma_level_prior_scale" not in kw and "sigma_level_offset_prior_scale" not in kw
     assert kw["innovation_dist"] == "t"
     assert kw["calendar_pooling"] == "shared" and kw["calendar_labels"].shape == (11, 1)
     assert kw["fourier_K"] == 2

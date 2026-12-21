@@ -145,10 +145,10 @@ class SARIXModel(IDModel):
                       "innovation_df_pooling": cfg.innovation_df_pooling,
                       "innovation_df_prior_scale": cfg.innovation_df_prior_scale}
         if cfg.sigma_level:
-            params |= {"sigma_level": True,
-                       "sigma_level_pooling": cfg.sigma_level_pooling,
-                       "sigma_level_prior_scale": cfg.sigma_level_prior_scale,
-                       "sigma_level_offset_prior_scale": cfg.sigma_level_offset_prior_scale}
+            params |= {"sigma_level": True, "sigma_level_pooling": cfg.sigma_level_pooling}
+            # prior scales left as None are not passed, so SARIX's own defaults apply
+            params |= {name: getattr(cfg, name) for name in ("sigma_level_prior_scale", "sigma_level_offset_prior_scale")
+                       if getattr(cfg, name) is not None}
         if not cfg.calendar_holidays:
             return params
 

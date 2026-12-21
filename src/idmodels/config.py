@@ -153,12 +153,12 @@ class SARIXModelConfig(ModelConfig):
     # window for that location, b is a fitted coefficient and a is a fitted offset, one per variable and shared
     # across locations. sigma_level_pooling is required with sigma_level and pools only b across locations
     # (UNSHARED, SHARED, or PARTIAL). Needs d = D = 0 and p > 0 or P > 0.
-    # sigma_level_prior_scale None uses SARIX's default: 1 / the variable's sd about its mean for each location,
-    # with the variance averaged over locations
+    # sigma_level_prior_scale and sigma_level_offset_prior_scale: None (the default) leaves the argument out of the
+    # SARIX call, so SARIX's own default applies
     sigma_level: bool = False
     sigma_level_pooling: PoolingStrategy | None = None
     sigma_level_prior_scale: float | None = None
-    sigma_level_offset_prior_scale: float = 2.0
+    sigma_level_offset_prior_scale: float | None = None
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
@@ -198,12 +198,10 @@ class SARIXModelConfig(ModelConfig):
                 raise ValueError(f"sigma_level requires d = 0 and D = 0, got d = {self.d} and D = {self.D}")
             if self.p == 0 and self.P == 0:
                 raise ValueError("sigma_level requires at least one autoregressive lag (p > 0 or P > 0)")
-            if self.sigma_level_prior_scale is not None and not _positive_finite(self.sigma_level_prior_scale):
-                raise ValueError(f"sigma_level_prior_scale must be positive and finite or None, "
-                                 f"got {self.sigma_level_prior_scale}")
-            if not _positive_finite(self.sigma_level_offset_prior_scale):
-                raise ValueError(f"sigma_level_offset_prior_scale must be positive and finite, "
-                                 f"got {self.sigma_level_offset_prior_scale}")
+            for name in ("sigma_level_prior_scale", "sigma_level_offset_prior_scale"):
+                value = getattr(self, name)
+                if value is not None and not _positive_finite(value):
+                    raise ValueError(f"{name} must be positive and finite or None, got {value}")
         if self.calendar_holidays:
             if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
                 raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")
