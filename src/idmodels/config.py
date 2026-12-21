@@ -150,10 +150,12 @@ class SARIXModelConfig(ModelConfig):
     calendar_effect_sd_prior_scale: float | None = None
     calendar_effect_mu_prior_scale: float | None = None
     # innovation distribution: NORMAL or T (see InnovationDistribution and sarix's SARIX docs). innovation_df_pooling
-    # is required with T and pools the degrees of freedom across locations (UNSHARED, SHARED, or PARTIAL)
+    # is required with T and pools the degrees of freedom across locations (UNSHARED, SHARED, or PARTIAL).
+    # innovation_df_prior_scale: None (the default) leaves the argument out of the SARIX call, so SARIX's own default
+    # applies
     innovation_dist: InnovationDistribution = InnovationDistribution.NORMAL
     innovation_df_pooling: PoolingStrategy | None = None
-    innovation_df_prior_scale: float = 10.0
+    innovation_df_prior_scale: float | None = None
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
@@ -200,7 +202,7 @@ class SARIXModelConfig(ModelConfig):
                 raise ValueError("calendar_pooling must be specified when calendar_holidays is non-empty")
         elif self.calendar_pooling is not None:
             raise ValueError("calendar_pooling should not be specified when calendar_holidays is empty")
-        for name in ("calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale"):
+        for name in ("calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale", "innovation_df_prior_scale"):
             value = getattr(self, name)
             if value is not None and not _positive_finite(value):
                 raise ValueError(f"{name} must be positive and finite or None, got {value}")
