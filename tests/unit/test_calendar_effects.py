@@ -15,7 +15,7 @@ from idmodels.config import (
     SARIXModelConfig,
     SourceType,
 )
-from idmodels.sarix import SARIXFourierModel, SARIXModel
+from idmodels.sarix import SARIXFourierModel, SARIXModel, _batch_wk_end_dates
 
 D = datetime.date
 
@@ -105,14 +105,21 @@ def _df():
     ], ignore_index=True)
 
 
-def test_extra_sarix_params_none():
-    assert SARIXModel(_config())._get_extra_sarix_params(_df(), _run_config(4)) == {}
+def _calendar_params(model, df, max_horizon=4):
+    return model._calendar_sarix_params(df, _batch_wk_end_dates(df), _run_config(max_horizon))
 
 
-def test_extra_sarix_params_calendar():
+def test_calendar_sarix_params_none():
+    model = SARIXModel(_config())
+    assert _calendar_params(model, _df()) == {}
+    assert "calendar_pooling" not in model._config_sarix_params()
+    assert model._get_extra_sarix_params(_df(), _run_config(4)) == {}
+
+
+def test_calendar_sarix_params():
     model = SARIXModel(_config(calendar_holidays=["thanksgiving", "christmas", "new_year"],
                                calendar_pooling=PoolingStrategy.PARTIAL))
-    params = model._get_extra_sarix_params(_df(), _run_config(4))
+    params = _calendar_params(model, _df())
 
     # 7 training weeks (11/4 - 12/16) followed by 4 forecast weeks (12/23 - 1/13)
     expected = np.zeros((11, 1), dtype=int)
@@ -120,32 +127,33 @@ def test_extra_sarix_params_calendar():
     expected[8, 0] = 2  # 2023-12-30, forecast horizon 2
     expected[9, 0] = 3  # 2024-01-06, forecast horizon 3
     np.testing.assert_array_equal(params["calendar_labels"], expected)
-    assert params["calendar_pooling"] == "partial"
+    assert model._config_sarix_params()["calendar_pooling"] == "partial"
     assert params["input_power"] == 0.25
     np.testing.assert_array_equal(params["input_center"], [[0.7], [0.4]])  # batch order of xy
 
 
-def test_extra_sarix_params_misaligned_dates():
+def test_batch_wk_end_dates_misaligned():
     df = _df().iloc[:-1]  # state01 is missing its last week
-    model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED))
     with pytest.raises(ValueError, match="same weeks"):
-        model._get_extra_sarix_params(df, _run_config(4))
+        _batch_wk_end_dates(df)
 
 
-def test_extra_sarix_params_no_power_transform():
+def test_calendar_sarix_params_no_power_transform():
     cfg = _config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED)
     cfg.power_transform = PowerTransform.NONE
-    assert SARIXModel(cfg)._get_extra_sarix_params(_df(), _run_config(4))["input_power"] == 1.0
+    assert _calendar_params(SARIXModel(cfg), _df())["input_power"] == 1.0
 
 
-def test_extra_sarix_params_fourier_with_calendar():
-    # SARIXFourierModel merges the base class's calendar params with its own Fourier params
+def test_fit_and_predict_fourier_with_calendar():
+    # SARIXFourierModel passes its Fourier params along with the base class's calendar params
     cfg = SARIXFourierModelConfig(model_name="test", main_source=SourceType.NHSN, fit_locations_separately=False,
                                   power_transform=PowerTransform.FOURTH_ROOT, p=1, fourier_K=2,
                                   fourier_pooling=PoolingStrategy.SHARED, calendar_holidays=["christmas"],
                                   calendar_pooling=PoolingStrategy.SHARED)
-    df = _df().assign(location=lambda d: d["unique_id"].str.removeprefix("state"))
-    params = SARIXFourierModel(cfg)._get_extra_sarix_params(df, _run_config(4))
+    df = _df().assign(location=lambda d: d["unique_id"].str.removeprefix("state"), agg_level="state")
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
+        SARIXFourierModel(cfg)._fit_and_predict(df, ["inc_trans_cs"], _run_config(4))
+    params = m.call_args.kwargs
     assert params["calendar_labels"][:, 0].tolist() == [0] * 8 + [1, 0, 0]  # 2023-12-30
     assert params["calendar_pooling"] == "shared"
     np.testing.assert_array_equal(params["input_center"], [[0.7], [0.4]])
@@ -154,10 +162,10 @@ def test_extra_sarix_params_fourier_with_calendar():
     assert params["fourier_pooling"] == "shared"
 
 
-def test_extra_sarix_params_with_covariates():
+def test_calendar_sarix_params_with_covariates():
     # covariates come before the target in xy and get no calendar effects
     model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED, x=["cov"]))
-    params = model._get_extra_sarix_params(_df().assign(cov=1.0), _run_config(4))
+    params = _calendar_params(model, _df().assign(cov=1.0))
     assert params["calendar_labels"].shape == (11, 2)
     assert not params["calendar_labels"][:, 0].any() and params["calendar_labels"][:, 1].any()
     np.testing.assert_array_equal(params["input_center"], [[np.nan, 0.7], [np.nan, 0.4]])

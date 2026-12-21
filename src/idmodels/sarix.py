@@ -16,6 +16,12 @@ from idmodels.features import FeaturePipeline
 from idmodels.model import IDModel
 from idmodels.utils import ref_date_seed
 
+# SARIXModelConfig fields passed to sarix.SARIX under the same name, for SARIX features that are set by the config
+# alone. A field that is None is not passed, so that SARIX's default applies. Parameters that depend on the data are
+# built by SARIXModel methods such as _calendar_sarix_params.
+SARIX_CONFIG_PARAMS = ("calendar_pooling", "calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale",
+                       "innovation_dist", "innovation_df_pooling", "innovation_df_prior_scale")
+
 
 class SARIXModel(IDModel):
     """SARIX (Bayesian ARIMA with exogenous covariates) forecast model."""
@@ -66,9 +72,6 @@ class SARIXModel(IDModel):
         batched_xy = df[xy_colnames].values.reshape(
             len(df["unique_id"].unique()), -1, len(xy_colnames))
 
-        # Get any extra parameters for the SARIX constructor
-        extra_params = self._get_extra_sarix_params(df, run_config)
-
         sarix_fit = sarix.SARIX(xy=batched_xy,
                                 p=self.model_config.p,
                                 d=self.model_config.d,
@@ -84,7 +87,9 @@ class SARIXModel(IDModel):
                                 num_warmup=self.model_config.num_warmup,
                                 num_samples=self.model_config.num_samples,
                                 num_chains=self.model_config.num_chains,
-                                **extra_params)
+                                **self._config_sarix_params(),
+                                **self._calendar_sarix_params(df, wk_end_dates, run_config),
+                                **self._get_extra_sarix_params(df, run_config))
         self.sarix_fit = sarix_fit
         self.fit_unique_ids = list(df["unique_id"].unique())
         self.fit_wk_end_dates = wk_end_dates
@@ -125,26 +130,30 @@ class SARIXModel(IDModel):
         return pd.concat(blocks, ignore_index=True)
 
 
-    def _get_extra_sarix_params(self, df: pd.DataFrame, run_config: RunConfig) -> dict:
+    def _config_sarix_params(self) -> dict:
         """
-        Extra parameters for the SARIX constructor. The base class returns calendar-effect parameters when
-        model_config.calendar_holidays is non-empty and innovation-distribution parameters when
-        model_config.innovation_dist is "t", and {} otherwise. Subclasses extend this.
+        SARIX constructor parameters taken from model_config fields of the same name, as listed in
+        SARIX_CONFIG_PARAMS. Fields that are None are left out, so that SARIX's own defaults apply.
+        """
+        values = {name: getattr(self.model_config, name) for name in SARIX_CONFIG_PARAMS}
+        return {name: value for name, value in values.items() if value is not None}
+
+
+    def _calendar_sarix_params(self, df: pd.DataFrame, wk_end_dates: pd.DatetimeIndex,
+                               run_config: RunConfig) -> dict:
+        """
+        SARIX constructor parameters for calendar effects that depend on the data: {} when
+        model_config.calendar_holidays is empty. wk_end_dates are the training weeks' end dates, from
+        _batch_wk_end_dates(df).
         """
         cfg = self.model_config
-        params = {}
-        if cfg.innovation_dist == "t":
-            params = {"innovation_dist": "t",
-                      "innovation_df_pooling": cfg.innovation_df_pooling,
-                      "innovation_df_prior_scale": cfg.innovation_df_prior_scale}
         if not cfg.calendar_holidays:
-            return params
+            return {}
 
         # labels for the training weeks followed by the forecast weeks, shared across locations;
         # only the target (last column of xy) gets calendar effects
-        train_dates = _batch_wk_end_dates(df)
-        fcast_dates = train_dates[-1] + pd.to_timedelta(7 * np.arange(1, run_config.max_horizon + 1), unit="D")
-        target_labels = calendar_labels(train_dates.append(fcast_dates), cfg.calendar_holidays)
+        fcast_dates = wk_end_dates[-1] + pd.to_timedelta(7 * np.arange(1, run_config.max_horizon + 1), unit="D")
+        target_labels = calendar_labels(wk_end_dates.append(fcast_dates), cfg.calendar_holidays)
         labels = np.zeros((len(target_labels), len(cfg.x) + 1), dtype=int)
         labels[:, -1] = target_labels
 
@@ -158,13 +167,12 @@ class SARIXModel(IDModel):
         input_center = np.full((len(center), len(cfg.x) + 1), np.nan)  # x columns have no calendar effects
         input_center[:, -1] = center["min"].values
 
-        return {**params,
-                "calendar_labels": labels,
-                "calendar_pooling": cfg.calendar_pooling,
-                "calendar_effect_sd_prior_scale": cfg.calendar_effect_sd_prior_scale,
-                "calendar_effect_mu_prior_scale": cfg.calendar_effect_mu_prior_scale,
-                "input_power": power,
-                "input_center": input_center}
+        return {"calendar_labels": labels, "input_power": power, "input_center": input_center}
+
+
+    def _get_extra_sarix_params(self, df: pd.DataFrame, run_config: RunConfig) -> dict:
+        """Hook for subclass-specific SARIX constructor parameters. Returns {} by default."""
+        return {}
 
 
 class SARIXFourierModel(SARIXModel):
@@ -189,8 +197,7 @@ class SARIXFourierModel(SARIXModel):
             .apply(lambda x: x.dt.dayofyear.values)
             .iloc[0]
         )
-        return {**super()._get_extra_sarix_params(df, run_config),
-                "day_of_year": day_of_year,
+        return {"day_of_year": day_of_year,
                 "fourier_K": self.model_config.fourier_K,
                 "fourier_pooling": self.model_config.fourier_pooling}
 

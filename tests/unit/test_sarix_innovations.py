@@ -50,8 +50,10 @@ def test_config_validation():
         _config(innovation_df_pooling=PoolingStrategy.SHARED)
 
 
-def test_extra_sarix_params_normal():
-    assert SARIXModel(_config())._get_extra_sarix_params(_df(), _run_config()) == {}
+def test_config_sarix_params_normal():
+    params = SARIXModel(_config())._config_sarix_params()
+    assert params["innovation_dist"] == "normal"
+    assert "innovation_df_pooling" not in params
 
 
 @pytest.mark.parametrize("pooling, expected", [
@@ -59,9 +61,10 @@ def test_extra_sarix_params_normal():
     (PoolingStrategy.SHARED, "shared"),
     (PoolingStrategy.PARTIAL, "partial"),
 ])
-def test_extra_sarix_params_t(pooling, expected):
+def test_config_sarix_params_t(pooling, expected):
     model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0))
-    assert model._get_extra_sarix_params(_df(), _run_config()) == {
+    params = model._config_sarix_params()
+    assert {k: v for k, v in params.items() if k.startswith("innovation")} == {
         "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0}
 
 
@@ -80,7 +83,8 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
     assert kw["fourier_K"] == 2
 
 
-def test_fit_and_predict_normal_passes_no_innovation_params():
+def test_fit_and_predict_normal_passes_no_df_pooling():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
-    assert not any(k.startswith("innovation") for k in m.call_args.kwargs)
+    assert m.call_args.kwargs["innovation_dist"] == "normal"
+    assert "innovation_df_pooling" not in m.call_args.kwargs
