@@ -1,5 +1,6 @@
 import datetime
 import itertools
+import math
 import warnings
 from abc import ABC
 from dataclasses import dataclass, field
@@ -38,6 +39,10 @@ class InnovationDistribution(str, Enum):
     NORMAL = "normal"
     # Student's t, standardized so that sigma is the innovation sd, with degrees of freedom above 2
     T = "t"
+
+
+def _positive_finite(value: float) -> bool:
+    return math.isfinite(value) and value > 0
 
 
 @dataclass
@@ -137,11 +142,13 @@ class SARIXModelConfig(ModelConfig):
     # (see idmodels.calendar_effects), each getting its own multiplicative effect on the target. Empty means no
     # calendar effects. calendar_pooling is required when calendar_holidays is non-empty (UNSHARED, SHARED, or
     # PARTIAL). Only the target gets calendar effects: a holiday dip in a covariate in x (e.g. NSSP as a covariate
-    # for NHSN) enters the autoregressive terms unadjusted
+    # for NHSN) enters the autoregressive terms unadjusted. calendar_effect_sd_prior_scale and
+    # calendar_effect_mu_prior_scale: None (the default) leaves the argument out of the SARIX call, so SARIX's own
+    # default applies
     calendar_holidays: list[str] = field(default_factory=list)
     calendar_pooling: PoolingStrategy | None = None
-    calendar_effect_sd_prior_scale: float = 1.0
-    calendar_effect_mu_prior_scale: float = 1.0
+    calendar_effect_sd_prior_scale: float | None = None
+    calendar_effect_mu_prior_scale: float | None = None
     # innovation distribution: NORMAL or T (see InnovationDistribution and sarix's SARIX docs). innovation_df_pooling
     # is required with T and pools the degrees of freedom across locations (UNSHARED, SHARED, or PARTIAL)
     innovation_dist: InnovationDistribution = InnovationDistribution.NORMAL
@@ -193,6 +200,10 @@ class SARIXModelConfig(ModelConfig):
                 raise ValueError("calendar_pooling must be specified when calendar_holidays is non-empty")
         elif self.calendar_pooling is not None:
             raise ValueError("calendar_pooling should not be specified when calendar_holidays is empty")
+        for name in ("calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale"):
+            value = getattr(self, name)
+            if value is not None and not _positive_finite(value):
+                raise ValueError(f"{name} must be positive and finite or None, got {value}")
 
     def _pooling_fields(self) -> list[str]:
         """Names of the pooling fields to validate, extended by subclasses."""
