@@ -168,16 +168,16 @@ class SARIXModelConfig(ModelConfig):
     sigma_level_pooling: PoolingStrategy | None = None
     sigma_level_prior_scale: float | None = None
     sigma_level_offset_prior_scale: float | None = None
-    # checks on SARIX's posterior predictive draws, for every SARIX model. Draws with NaN or inf forecasts are dropped
-    # for all locations, with a warning. The run fails if more than max_non_finite_draw_share of the draws are dropped
-    # or, when quantiles are requested, if fewer than min_finite_draws_for_quantiles are left. The dropped draws are the
-    # extreme upper tail, so dropping more than 1% leaves a 0.99 quantile that no longer means much.
-    # implausible_draw_multiple: warn about draws that exceed this multiple of the location's largest value in the
-    # fit window, compared before the power transform (incidence plus any floors and offsets); None turns the
-    # warning off. These draws are kept
-    max_non_finite_draw_share: float = 0.01
-    min_finite_draws_for_quantiles: int = 100
-    implausible_draw_multiple: float | None = 5.0
+    # checks on SARIX's posterior predictive draws, for every SARIX model. Implausible draws are dropped for all
+    # locations, with a warning: those with NaN or inf forecasts and, unless implausible_draw_multiple is None, those
+    # with forecasts above implausible_draw_multiple times the location's largest value in the fit window, compared
+    # before the power transform (incidence plus any floors and offsets). The run fails if more than
+    # max_dropped_draw_share of the draws are dropped or, when quantiles are requested, if fewer than
+    # min_kept_draws_for_quantiles are left. The dropped draws are the extreme upper tail, so dropping more than 1%
+    # leaves a 0.99 quantile that no longer means much
+    max_dropped_draw_share: float = 0.01
+    min_kept_draws_for_quantiles: int = 100
+    implausible_draw_multiple: float | None = 10.0
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
@@ -245,11 +245,11 @@ class SARIXModelConfig(ModelConfig):
             value = getattr(self, name)
             if value is not None and not _positive_finite(value):
                 raise ValueError(f"{name} must be positive and finite or None, got {value}")
-        if not 0 <= self.max_non_finite_draw_share <= 1:
-            raise ValueError(f"max_non_finite_draw_share must be between 0 and 1, got {self.max_non_finite_draw_share}")
-        min_draws = self.min_finite_draws_for_quantiles
+        if not 0 <= self.max_dropped_draw_share <= 1:
+            raise ValueError(f"max_dropped_draw_share must be between 0 and 1, got {self.max_dropped_draw_share}")
+        min_draws = self.min_kept_draws_for_quantiles
         if isinstance(min_draws, bool) or not isinstance(min_draws, int) or min_draws < 1:
-            raise ValueError(f"min_finite_draws_for_quantiles must be a positive integer, got {min_draws!r}")
+            raise ValueError(f"min_kept_draws_for_quantiles must be a positive integer, got {min_draws!r}")
 
     def _pooling_fields(self) -> list[str]:
         """Names of the pooling fields to validate, extended by subclasses."""

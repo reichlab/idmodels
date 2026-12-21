@@ -103,17 +103,17 @@ class SARIXModel(IDModel):
         df_data_last_obs = df.groupby(["unique_id", "agg_level"]).tail(1)
         unique_ids = df_data_last_obs["unique_id"].values
         cfg = self.model_config
-        # SARIX only warns about non-finite paths (e.g. from sigma_level's feedback); NaN or inf must not reach
-        # the quantiles or samples
-        draws = _drop_non_finite_draws(draws, unique_ids, run_config.num_sample_forecasts,
-                                       quantiles=bool(run_config.q_levels),
-                                       max_share=cfg.max_non_finite_draw_share,
-                                       min_draws_for_quantiles=cfg.min_finite_draws_for_quantiles,
-                                       sigma_level=cfg.sigma_level)
+        # SARIX only warns about non-finite paths (e.g. from sigma_level's feedback); NaN, inf and runaway paths must
+        # not reach the quantiles or samples
+        bound = None
         if cfg.implausible_draw_multiple is not None:
             power, center = self._target_power_and_center(df)
             max_obs = df.groupby("unique_id", sort=False)["inc_trans_cs"].max().to_numpy()
-            _warn_implausible_draws(draws, unique_ids, max_obs, center, power, cfg.implausible_draw_multiple)
+            bound = _implausible_bound(max_obs, center, power, cfg.implausible_draw_multiple)
+        draws = _drop_bad_draws(draws, unique_ids, run_config.num_sample_forecasts,
+                                quantiles=bool(run_config.q_levels), max_share=cfg.max_dropped_draw_share,
+                                min_draws_for_quantiles=cfg.min_kept_draws_for_quantiles, sigma_level=cfg.sigma_level,
+                                bound=bound, multiple=cfg.implausible_draw_multiple)
 
         # quantile and/or sample blocks; RunConfig.validate() ensures at least one is requested
         blocks = []
@@ -256,22 +256,44 @@ def _select_draw_indices(num_draws: int, num_sample_forecasts: int, seed: int) -
     return np.random.default_rng(seed=seed).choice(num_draws, size=num_sample_forecasts, replace=False)
 
 
-def _drop_non_finite_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample_forecasts: int, *, quantiles: bool,
-                           max_share: float, min_draws_for_quantiles: int, sigma_level: bool) -> np.ndarray:
+def _implausible_bound(max_obs: np.ndarray, center: np.ndarray, power: float, multiple: float) -> np.ndarray:
     """
-    Drop the posterior predictive draws (first axis of draws, shape (num_draws, n_locations, max_horizon)) that are
-    NaN or inf for any location and horizon, with a warning. A draw is dropped for every location, so samples keep
-    using the same draws across locations. If any draws are dropped, raises if more than max_share of them are, if
-    fewer are left than num_sample_forecasts, or, when quantiles are requested, if fewer than min_draws_for_quantiles
-    are left. sigma_level says whether the model has a level-dependent innovation sd, a possible cause.
+    Per-location upper bound on the scale of inc_trans_cs for forecasts of more than multiple times the location's
+    largest observed value max_obs, compared on the scale of u in inc_trans_cs = a * u**power - center (see
+    SARIXModel._target_power_and_center). max_obs and center are per location. The scale a cancels:
+    u > multiple * u_max exactly when inc_trans_cs + center > multiple**power * (max_obs + center).
     """
-    finite = np.isfinite(draws).all(axis=(1, 2))
-    if finite.all():
+    return multiple**power * (max_obs + center) - center
+
+
+def _drop_bad_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample_forecasts: int, *, quantiles: bool,
+                    max_share: float, min_draws_for_quantiles: int, sigma_level: bool,
+                    bound: np.ndarray | None = None, multiple: float | None = None) -> np.ndarray:
+    """
+    Drop the posterior predictive draws (first axis of draws, shape (num_draws, n_locations, max_horizon)) that, for
+    any location and horizon, are NaN or inf or, when bound is given, above the location's bound (from
+    _implausible_bound with the given multiple), with a warning. A draw is dropped for every location, so samples
+    keep using the same draws across locations. If any draws are dropped, raises if more than max_share of them are,
+    if fewer are left than num_sample_forecasts, or, when quantiles are requested, if fewer than
+    min_draws_for_quantiles are left. sigma_level says whether the model has a level-dependent innovation sd, a
+    possible cause.
+    """
+    non_finite = ~np.isfinite(draws)
+    above = np.zeros_like(non_finite) if bound is None else np.isfinite(draws) & (draws > bound[None, :, None])
+    bad_cells = non_finite | above
+    bad = bad_cells.any(axis=(1, 2))
+    if not bad.any():
         return draws
-    n_bad, n_draws = int((~finite).sum()), len(finite)
-    n_finite = n_draws - n_bad
-    bad_ids = unique_ids[~np.isfinite(draws).all(axis=(0, 2))]
-    msg = (f"{n_bad} of {n_draws} SARIX posterior predictive draws have NaN or inf forecasts (in "
+    n_bad, n_draws = int(bad.sum()), len(bad)
+    n_kept = n_draws - n_bad
+    bad_ids = unique_ids[bad_cells.any(axis=(0, 2))]
+    kinds = []
+    if non_finite.any():
+        kinds.append(f"{int(non_finite.any(axis=(1, 2)).sum())} with NaN or inf forecasts")
+    if above.any():
+        kinds.append(f"{int(above.any(axis=(1, 2)).sum())} with forecasts above {multiple:g} times the location's "
+                     f"largest value in the fit window, compared before the power transform")
+    msg = (f"{n_bad} of {n_draws} SARIX posterior predictive draws are implausible: {'; '.join(kinds)} (in "
            f"{', '.join(map(str, bad_ids))}). Check the input data for missing or extreme values and the fit "
            f"(divergences, convergence).")
     if sigma_level:
@@ -279,37 +301,15 @@ def _drop_non_finite_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample
                 "forecast horizon may help.")
     if n_bad > max_share * n_draws:
         raise ValueError(f"{msg} That is more than the {max_share:.0%} that may be dropped.")
-    if n_finite < num_sample_forecasts:
-        raise ValueError(f"{msg} The {n_finite} finite draws are fewer than num_sample_forecasts "
+    if n_kept < num_sample_forecasts:
+        raise ValueError(f"{msg} The {n_kept} remaining draws are fewer than num_sample_forecasts "
                          f"({num_sample_forecasts}).")
-    if quantiles and n_finite < min_draws_for_quantiles:
-        raise ValueError(f"{msg} The {n_finite} finite draws are too few to compute quantiles from (at least "
+    if quantiles and n_kept < min_draws_for_quantiles:
+        raise ValueError(f"{msg} The {n_kept} remaining draws are too few to compute quantiles from (at least "
                          f"{min_draws_for_quantiles} are needed).")
     warnings.warn(f"{msg} Dropping them for all locations: quantiles and samples come from the "
-                  f"{n_finite} finite draws, which understates the upper tail.", stacklevel=2)
-    return draws[finite]
-
-
-def _warn_implausible_draws(draws: np.ndarray, unique_ids: np.ndarray, max_obs: np.ndarray, center: np.ndarray,
-                            power: float, multiple: float) -> None:
-    """
-    Warn about posterior predictive draws (shape (num_draws, n_locations, max_horizon), on the scale of
-    inc_trans_cs) that exceed multiple times the location's largest observed value, compared on the scale of u in
-    inc_trans_cs = a * u**power - center (see SARIXModel._target_power_and_center). max_obs and center are per
-    location. The scale a cancels: u_draw > multiple * u_max exactly when
-    draw + center > multiple**power * (max_obs + center).
-    """
-    bound = multiple**power * (max_obs + center) - center  # per location, on the scale of inc_trans_cs
-    above = draws > bound[None, :, None]
-    if not above.any():
-        return
-    n_draws_above = int(above.any(axis=(1, 2)).sum())
-    per_location = above.any(axis=2).sum(axis=0)
-    locations = ", ".join(f"{uid} ({n})" for uid, n in zip(unique_ids, per_location) if n > 0)
-    warnings.warn(f"{n_draws_above} of {len(draws)} SARIX posterior predictive draws forecast more than {multiple:g} "
-                  f"times the location's largest value in the fit window, compared before the power transform (draws "
-                  f"per location: {locations}). They are kept, so they reach the samples and upper quantiles. Check "
-                  f"the fit; implausible_draw_multiple sets the multiple or turns this warning off.", stacklevel=2)
+                  f"{n_kept} remaining draws, which understates the upper tail.", stacklevel=2)
+    return draws[~bad]
 
 
 def _raise_if_too_few_draws(num_draws: int, num_sample_forecasts: int) -> None:
