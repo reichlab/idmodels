@@ -6,9 +6,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from idmodels.calendar import calendar_labels, holiday_week_end, holiday_week_ends, parse_holiday_spec
-from idmodels.config import PoolingStrategy, PowerTransform, RunConfig, SARIXModelConfig, SourceType
-from idmodels.sarix import SARIXModel
+from idmodels.calendar_effects import calendar_labels, holiday_week_end, holiday_week_ends, parse_holiday_spec
+from idmodels.config import (
+    PoolingStrategy,
+    PowerTransform,
+    RunConfig,
+    SARIXFourierModelConfig,
+    SARIXModelConfig,
+    SourceType,
+)
+from idmodels.sarix import SARIXFourierModel, SARIXModel
 
 D = datetime.date
 
@@ -44,6 +51,17 @@ def test_calendar_labels():
     expected[pd.Timestamp("2023-12-30")] = 2
     expected[pd.Timestamp("2024-01-06")] = 3
     np.testing.assert_array_equal(labels, expected.values)
+
+
+@pytest.mark.parametrize("dates, spec, expected_week", [
+    # the shifted week is in the year before the holiday: new_year 2024 is the week ending 2024-01-06
+    (pd.date_range("2023-11-04", "2023-12-30", freq="W-SAT"), "new_year-1", "2023-12-30"),
+    # the shifted week is in the year after the holiday: christmas 2023 is the week ending 2023-12-30
+    (pd.date_range("2024-01-06", "2024-02-24", freq="W-SAT"), "christmas+1", "2024-01-06"),
+])
+def test_calendar_labels_shift_across_year_boundary(dates, spec, expected_week):
+    expected = (dates == pd.Timestamp(expected_week)).astype(int)
+    np.testing.assert_array_equal(calendar_labels(dates, [spec]), expected)
 
 
 def test_calendar_labels_overlap():
@@ -120,6 +138,22 @@ def test_extra_sarix_params_no_power_transform():
     assert SARIXModel(cfg)._get_extra_sarix_params(_df(), _run_config(4))["input_power"] == 1.0
 
 
+def test_extra_sarix_params_fourier_with_calendar():
+    # SARIXFourierModel merges the base class's calendar params with its own Fourier params
+    cfg = SARIXFourierModelConfig(model_name="test", main_source=SourceType.NHSN, fit_locations_separately=False,
+                                  power_transform=PowerTransform.FOURTH_ROOT, p=1, fourier_K=2,
+                                  fourier_pooling=PoolingStrategy.SHARED, calendar_holidays=["christmas"],
+                                  calendar_pooling=PoolingStrategy.SHARED)
+    df = _df().assign(location=lambda d: d["unique_id"].str.removeprefix("state"))
+    params = SARIXFourierModel(cfg)._get_extra_sarix_params(df, _run_config(4))
+    assert params["calendar_labels"][:, 0].tolist() == [0] * 8 + [1, 0, 0]  # 2023-12-30
+    assert params["calendar_pooling"] == "shared"
+    np.testing.assert_array_equal(params["input_center"], [[0.7], [0.4]])
+    np.testing.assert_array_equal(params["day_of_year"], df["wk_end_date"].dt.dayofyear.iloc[:7])
+    assert params["fourier_K"] == 2
+    assert params["fourier_pooling"] == "shared"
+
+
 def test_extra_sarix_params_with_covariates():
     # covariates come before the target in xy and get no calendar effects
     model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED, x=["cov"]))
@@ -153,6 +187,8 @@ def test_fit_and_predict_passes_calendar_params_to_sarix():
     ["new_year+1", "christmas+2"],
     ["christmas", "christmas+0"],
     ["new_year-1", "christmas"],
+    ["thanksgiving", "christmas-4"],  # the same week in some years only
+    ["thanksgiving+1", "christmas-4"],
 ])
 def test_config_rejects_aliased_holidays(holidays):
     with pytest.raises(ValueError, match="same week"):
@@ -177,9 +213,9 @@ def test_fit_and_predict_interleaved_locations():
     m.assert_not_called()
 
 
-def test_fit_and_predict_converts_string_calendar_pooling():
+def test_fit_and_predict_passes_string_calendar_pooling_as_enum():
     model = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling="unshared"))
     assert model.model_config.calendar_pooling is PoolingStrategy.UNSHARED
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         model._fit_and_predict(_df().assign(agg_level="state"), ["inc_trans_cs"], _run_config(4))
-    assert m.call_args.kwargs["calendar_pooling"] == "unshared"
+    assert m.call_args.kwargs["calendar_pooling"] is PoolingStrategy.UNSHARED

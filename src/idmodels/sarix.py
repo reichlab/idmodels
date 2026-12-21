@@ -4,7 +4,7 @@ from iddata.sources.nhsn import NHSNDataSource
 from iddata.sources.nssp import NSSPDataSource
 from sarix import sarix
 
-from idmodels.calendar import calendar_labels
+from idmodels.calendar_effects import calendar_labels
 from idmodels.config import (
     PowerTransform,
     RunConfig,
