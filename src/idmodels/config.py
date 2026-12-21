@@ -144,18 +144,17 @@ class SARIXModelConfig(ModelConfig):
     innovation_dist: str = "normal"
     innovation_df_pooling: PoolingStrategy | None = None
     innovation_df_prior_scale: float = 10.0
-    innovation_df_sd_prior_scale: float = 1.0
     # level-dependent innovation sd (formulas and priors in sarix's SARIX docs). With sigma_level, the innovation sd of
     # each modeled variable (inc_trans_cs and any x covariates) at week t is sigma * softplus(a + b * z) / softplus(a).
     # z is the variable's value at week t - 1 (with calendar effects divided out, if any) minus its mean over the fit
     # window for that location, b is a fitted coefficient and a is a fitted offset, one per variable and shared
     # across locations. sigma_level_pooling is required with sigma_level and pools only b across locations
     # (UNSHARED, SHARED, or PARTIAL). Needs d = D = 0 and p > 0 or P > 0.
-    # sigma_level_prior_scale None uses SARIX's default: 1 / sd of z across locations and weeks
+    # sigma_level_prior_scale None uses SARIX's default: 1 / the variable's sd about its mean for each location,
+    # with the variance averaged over locations
     sigma_level: bool = False
     sigma_level_pooling: PoolingStrategy | None = None
     sigma_level_prior_scale: float | None = None
-    sigma_level_sd_prior_scale: float = 1.0
     sigma_level_offset_prior_scale: float = 2.0
 
     # pooling fields that accept PoolingStrategy.PARTIAL
@@ -196,12 +195,9 @@ class SARIXModelConfig(ModelConfig):
             if self.sigma_level_prior_scale is not None and not _positive_finite(self.sigma_level_prior_scale):
                 raise ValueError(f"sigma_level_prior_scale must be positive and finite or None, "
                                  f"got {self.sigma_level_prior_scale}")
-            names = ["sigma_level_offset_prior_scale"]
-            if self.sigma_level_pooling == PoolingStrategy.PARTIAL:
-                names.append("sigma_level_sd_prior_scale")
-            for name in names:
-                if not _positive_finite(getattr(self, name)):
-                    raise ValueError(f"{name} must be positive and finite, got {getattr(self, name)}")
+            if not _positive_finite(self.sigma_level_offset_prior_scale):
+                raise ValueError(f"sigma_level_offset_prior_scale must be positive and finite, "
+                                 f"got {self.sigma_level_offset_prior_scale}")
         if self.calendar_holidays:
             if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
                 raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")

@@ -137,13 +137,11 @@ class SARIXModel(IDModel):
         if cfg.innovation_dist == "t":
             params = {"innovation_dist": "t",
                       "innovation_df_pooling": cfg.innovation_df_pooling,
-                      "innovation_df_prior_scale": cfg.innovation_df_prior_scale,
-                      "innovation_df_sd_prior_scale": cfg.innovation_df_sd_prior_scale}
+                      "innovation_df_prior_scale": cfg.innovation_df_prior_scale}
         if cfg.sigma_level:
             params |= {"sigma_level": True,
                        "sigma_level_pooling": cfg.sigma_level_pooling,
                        "sigma_level_prior_scale": cfg.sigma_level_prior_scale,
-                       "sigma_level_sd_prior_scale": cfg.sigma_level_sd_prior_scale,
                        "sigma_level_offset_prior_scale": cfg.sigma_level_offset_prior_scale}
         if not cfg.calendar_holidays:
             return params

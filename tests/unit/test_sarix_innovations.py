@@ -60,11 +60,9 @@ def test_extra_sarix_params_normal():
     (PoolingStrategy.PARTIAL, "partial"),
 ])
 def test_extra_sarix_params_t(pooling, expected):
-    model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0,
-                               innovation_df_sd_prior_scale=0.5))
+    model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0))
     assert model._get_extra_sarix_params(_df(), _run_config()) == {
-        "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0,
-        "innovation_df_sd_prior_scale": 0.5}
+        "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0}
 
 
 def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
@@ -78,7 +76,6 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
     assert kw["innovation_dist"] == "t"
     assert kw["innovation_df_pooling"] == "partial"
     assert kw["innovation_df_prior_scale"] == 10.0
-    assert kw["innovation_df_sd_prior_scale"] == 1.0
     assert kw["calendar_pooling"] == "shared" and kw["calendar_labels"].shape == (11, 1)
     assert kw["fourier_K"] == 2
 
@@ -104,16 +101,10 @@ def test_sigma_level_config_validation():
     ({"sigma_level_prior_scale": float("nan")}, "sigma_level_prior_scale must be positive"),
     ({"sigma_level_offset_prior_scale": 0.0}, "sigma_level_offset_prior_scale must be positive"),
     ({"sigma_level_offset_prior_scale": float("inf")}, "sigma_level_offset_prior_scale must be positive"),
-    ({"sigma_level_pooling": PoolingStrategy.PARTIAL, "sigma_level_sd_prior_scale": -1.0},
-     "sigma_level_sd_prior_scale must be positive"),
 ])
 def test_sigma_level_config_rejects_what_sarix_rejects(kwargs, match):
     with pytest.raises(ValueError, match=match):
         _config(**{"sigma_level": True, "sigma_level_pooling": PoolingStrategy.SHARED, **kwargs})
-
-
-def test_sigma_level_sd_prior_scale_checked_only_with_partial_pooling():
-    _config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED, sigma_level_sd_prior_scale=0.0)
 
 
 def test_sigma_level_config_accepts_seasonal_lag_only():
@@ -127,10 +118,10 @@ def test_sigma_level_config_accepts_seasonal_lag_only():
 ])
 def test_extra_sarix_params_sigma_level(pooling, expected):
     model = SARIXModel(_config(sigma_level=True, sigma_level_pooling=pooling, sigma_level_prior_scale=2.0,
-                               sigma_level_sd_prior_scale=0.5, sigma_level_offset_prior_scale=3.0))
+                               sigma_level_offset_prior_scale=3.0))
     assert model._get_extra_sarix_params(_df(), _run_config()) == {
         "sigma_level": True, "sigma_level_pooling": expected, "sigma_level_prior_scale": 2.0,
-        "sigma_level_sd_prior_scale": 0.5, "sigma_level_offset_prior_scale": 3.0}
+        "sigma_level_offset_prior_scale": 3.0}
 
 
 def test_fit_and_predict_passes_sigma_level_with_t_calendar_and_fourier_params():
@@ -145,9 +136,7 @@ def test_fit_and_predict_passes_sigma_level_with_t_calendar_and_fourier_params()
     assert kw["sigma_level"] is True
     assert kw["sigma_level_pooling"] == "shared"
     assert kw["sigma_level_prior_scale"] is None  # SARIX's data-based default
-    assert kw["sigma_level_sd_prior_scale"] == 1.0
     assert kw["sigma_level_offset_prior_scale"] == 2.0
-    assert "sigma_level_link" not in kw
     assert kw["innovation_dist"] == "t"
     assert kw["calendar_pooling"] == "shared" and kw["calendar_labels"].shape == (11, 1)
     assert kw["fourier_K"] == 2
