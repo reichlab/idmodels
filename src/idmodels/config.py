@@ -186,6 +186,9 @@ class SARIXModelConfig(ModelConfig):
             raise ValueError("innovation_df_pooling must be specified when innovation_dist is 't'")
         if self.innovation_dist == "normal" and self.innovation_df_pooling is not None:
             raise ValueError("innovation_df_pooling should not be specified when innovation_dist is 'normal'")
+        # a string such as "false" from a YAML or JSON config would otherwise count as True
+        if not isinstance(self.sigma_level, bool):
+            raise ValueError(f"sigma_level must be True or False, got {self.sigma_level!r}")
         if self.sigma_level and self.sigma_level_pooling is None:
             raise ValueError("sigma_level_pooling must be specified when sigma_level is True")
         if not self.sigma_level and self.sigma_level_pooling is not None:

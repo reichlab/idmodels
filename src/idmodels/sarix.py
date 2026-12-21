@@ -235,6 +235,9 @@ def _select_draw_indices(num_draws: int, num_sample_forecasts: int, seed: int) -
     return np.random.default_rng(seed=seed).choice(num_draws, size=num_sample_forecasts, replace=False)
 
 
+# largest share of draws that may be dropped as non-finite. The dropped draws are the extreme upper tail, so
+# dropping more than 1% leaves a 0.99 quantile that no longer means much
+MAX_NON_FINITE_DRAW_SHARE = 0.01
 # fewest finite draws to compute quantiles from, once non-finite draws have been dropped
 MIN_FINITE_DRAWS_FOR_QUANTILES = 100
 
@@ -244,20 +247,21 @@ def _drop_non_finite_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample
     """
     Drop the posterior predictive draws (first axis of draws, shape (num_draws, n_locations, max_horizon)) that are
     NaN or inf for any location and horizon, with a warning. A draw is dropped for every location, so samples keep
-    using the same draws across locations. If any draws are dropped, raises if none are left, if fewer are left than
-    num_sample_forecasts, or, when quantiles are requested, if fewer than MIN_FINITE_DRAWS_FOR_QUANTILES are left.
+    using the same draws across locations. If any draws are dropped, raises if more than MAX_NON_FINITE_DRAW_SHARE
+    of them are, if fewer are left than num_sample_forecasts, or, when quantiles are requested, if fewer than
+    MIN_FINITE_DRAWS_FOR_QUANTILES are left.
     """
     finite = np.isfinite(draws).all(axis=(1, 2))
     if finite.all():
         return draws
     n_bad, n_draws = int((~finite).sum()), len(finite)
+    n_finite = n_draws - n_bad
     bad_ids = unique_ids[~np.isfinite(draws).all(axis=(0, 2))]
     msg = (f"{n_bad} of {n_draws} SARIX posterior predictive draws have NaN or inf forecasts (in "
            f"{', '.join(map(str, bad_ids))}), possibly from the feedback of the level-dependent innovation sd "
            f"(sigma_level). Check the fit (divergences, convergence) or use a shorter forecast horizon.")
-    if n_bad == n_draws:
-        raise ValueError(msg)
-    n_finite = n_draws - n_bad
+    if n_bad > MAX_NON_FINITE_DRAW_SHARE * n_draws:
+        raise ValueError(f"{msg} That is more than the {MAX_NON_FINITE_DRAW_SHARE:.0%} that may be dropped.")
     if n_finite < num_sample_forecasts:
         raise ValueError(f"{msg} The {n_finite} finite draws are fewer than num_sample_forecasts "
                          f"({num_sample_forecasts}).")

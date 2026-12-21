@@ -89,8 +89,10 @@ def test_fit_and_predict_normal_passes_no_innovation_params():
 def test_sigma_level_config_validation():
     with pytest.raises(ValueError, match="sigma_level_pooling must be specified"):
         _config(sigma_level=True)
-    with pytest.raises(ValueError, match="should not be specified"):
+    with pytest.raises(ValueError, match="sigma_level_pooling should not be specified"):
         _config(sigma_level_pooling=PoolingStrategy.SHARED)
+    with pytest.raises(ValueError, match="sigma_level must be True or False, got 'false'"):
+        _config(sigma_level="false", sigma_level_pooling=PoolingStrategy.SHARED)
 
 
 @pytest.mark.parametrize("kwargs, match", [
@@ -151,11 +153,11 @@ def test_fit_and_predict_default_passes_no_sigma_level_params():
 def test_fit_and_predict_drops_non_finite_draws_before_quantiles():
     def fake(**kwargs):
         xy = kwargs["xy"]
-        fit = SimpleNamespace(predictions=np.zeros((102, xy.shape[0], kwargs["forecast_horizon"], xy.shape[-1])))
+        fit = SimpleNamespace(predictions=np.zeros((200, xy.shape[0], kwargs["forecast_horizon"], xy.shape[-1])))
         fit.predictions[0, 1, 3, 0] = np.inf  # one path of state01 blows up at the last horizon
         fit.predictions[1, 0, 2, 0] = np.nan
         return fit
     cfg = _config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED)
-    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="2 of 102"):
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="2 of 200"):
         preds = SARIXModel(cfg)._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
     assert np.isfinite(preds["value"]).all()

@@ -40,33 +40,38 @@ def test_drop_non_finite_draws_keeps_finite_draws_unchanged():
 
 
 def test_drop_non_finite_draws_drops_draw_for_every_location_and_warns():
-    draws = np.arange(24.0).reshape(4, 2, 3)
+    draws = np.arange(1200.0).reshape(200, 2, 3)
     draws[1, 0, 2] = np.nan
     draws[3, 1, 0] = np.inf
-    with pytest.warns(UserWarning, match=r"2 of 4 SARIX posterior predictive draws have NaN or inf forecasts \(in a, b\)"):
-        kept = _drop_non_finite_draws(draws, np.array(["a", "b"]), 2, quantiles=False)
-    np.testing.assert_array_equal(kept, draws[[0, 2]])
+    with pytest.warns(UserWarning, match=r"2 of 200 SARIX posterior predictive draws have NaN or inf forecasts "
+                                         r"\(in a, b\)"):
+        kept = _drop_non_finite_draws(draws, np.array(["a", "b"]), 0, quantiles=True)
+    np.testing.assert_array_equal(kept, np.delete(draws, [1, 3], axis=0))
 
 
-def test_drop_non_finite_draws_raises_when_none_finite():
-    with pytest.raises(ValueError, match="2 of 2 SARIX posterior predictive draws"):
+def test_drop_non_finite_draws_raises_above_max_share():
+    draws = np.zeros((200, 1, 2))
+    draws[:2, 0, 0] = np.nan  # 1%: allowed
+    with pytest.warns(UserWarning, match="2 of 200"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=False)
+    draws[2, 0, 1] = np.inf  # 1.5%
+    with pytest.raises(ValueError, match="3 of 200 .* more than the 1% that may be dropped"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=False)
+    with pytest.raises(ValueError, match="2 of 2 .* more than the 1%"):
         _drop_non_finite_draws(np.full((2, 1, 3), np.nan), np.array(["a"]), 0, quantiles=False)
 
 
 def test_drop_non_finite_draws_raises_when_too_few_for_samples():
-    draws = np.zeros((3, 1, 2))
+    draws = np.zeros((200, 1, 2))
     draws[0, 0, 0] = np.inf
-    with pytest.raises(ValueError, match=r"The 2 finite draws are fewer than num_sample_forecasts \(3\)"):
-        _drop_non_finite_draws(draws, np.array(["a"]), 3, quantiles=False)
+    with pytest.raises(ValueError, match=r"The 199 finite draws are fewer than num_sample_forecasts \(200\)"):
+        _drop_non_finite_draws(draws, np.array(["a"]), 200, quantiles=False)
 
 
 def test_drop_non_finite_draws_needs_enough_finite_draws_for_quantiles():
-    draws = np.zeros((101, 1, 2))
-    draws[0, 0, 0] = np.nan
-    with pytest.warns(UserWarning, match="1 of 101"):
-        assert len(_drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True)) == 100
-    draws[1, 0, 1] = np.inf
+    draws = np.zeros((100, 1, 2))
+    draws[0, 0, 0] = np.nan  # 1% of 100, leaving 99
     with pytest.raises(ValueError, match=r"The 99 finite draws are too few to compute quantiles from \(at least 100"):
         _drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=True)
-    with pytest.warns(UserWarning, match="2 of 101"):  # samples only: no minimum
+    with pytest.warns(UserWarning, match="1 of 100"):  # samples only: no floor
         assert len(_drop_non_finite_draws(draws, np.array(["a"]), 0, quantiles=False)) == 99
