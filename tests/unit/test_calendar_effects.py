@@ -109,6 +109,20 @@ def _calendar_params(model, df, max_horizon=4):
     return model._calendar_sarix_params(df, _batch_wk_end_dates(df), _run_config(max_horizon))
 
 
+@pytest.mark.parametrize("name", ["calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_config_rejects_bad_calendar_prior_scales(name, value):
+    with pytest.raises(ValueError, match=f"{name} must be positive and finite"):
+        _config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED, **{name: value})
+
+
+def test_config_sarix_params_leaves_out_unset_calendar_prior_scales():
+    params = SARIXModel(_config(calendar_holidays=["christmas"], calendar_pooling=PoolingStrategy.SHARED,
+                                calendar_effect_sd_prior_scale=0.5))._config_sarix_params()
+    assert params["calendar_effect_sd_prior_scale"] == 0.5
+    assert "calendar_effect_mu_prior_scale" not in params
+
+
 def test_calendar_sarix_params_none():
     model = SARIXModel(_config())
     assert _calendar_params(model, _df()) == {}

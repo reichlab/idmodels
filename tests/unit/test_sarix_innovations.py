@@ -57,6 +57,13 @@ def test_config_sarix_params_normal():
     assert "innovation_df_pooling" not in params
 
 
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_config_rejects_bad_innovation_df_prior_scale(value):
+    with pytest.raises(ValueError, match="innovation_df_prior_scale must be positive and finite"):
+        _config(innovation_dist=InnovationDistribution.T, innovation_df_pooling=PoolingStrategy.SHARED,
+                innovation_df_prior_scale=value)
+
+
 def test_config_converts_innovation_dist_string_to_enum():
     cfg = _config(innovation_dist="t", innovation_df_pooling=PoolingStrategy.SHARED)
     assert cfg.innovation_dist is InnovationDistribution.T
@@ -85,7 +92,7 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
     kw = m.call_args.kwargs
     assert kw["innovation_dist"] is InnovationDistribution.T
     assert kw["innovation_df_pooling"] == "partial"
-    assert kw["innovation_df_prior_scale"] == 10.0
+    assert "innovation_df_prior_scale" not in kw  # None: SARIX's default applies
     assert kw["calendar_pooling"] == "shared" and kw["calendar_labels"].shape == (11, 1)
     assert kw["fourier_K"] == 2
 
