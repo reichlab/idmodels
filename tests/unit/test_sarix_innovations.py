@@ -50,8 +50,10 @@ def test_config_validation():
         _config(innovation_df_pooling=PoolingStrategy.SHARED)
 
 
-def test_extra_sarix_params_normal():
-    assert SARIXModel(_config())._get_extra_sarix_params(_df(), _run_config()) == {}
+def test_config_sarix_params_normal():
+    params = SARIXModel(_config())._config_sarix_params()
+    assert params["innovation_dist"] == "normal"
+    assert "innovation_df_pooling" not in params
 
 
 @pytest.mark.parametrize("pooling, expected", [
@@ -59,9 +61,10 @@ def test_extra_sarix_params_normal():
     (PoolingStrategy.SHARED, "shared"),
     (PoolingStrategy.PARTIAL, "partial"),
 ])
-def test_extra_sarix_params_t(pooling, expected):
+def test_config_sarix_params_t(pooling, expected):
     model = SARIXModel(_config(innovation_dist="t", innovation_df_pooling=pooling, innovation_df_prior_scale=5.0))
-    assert model._get_extra_sarix_params(_df(), _run_config()) == {
+    params = model._config_sarix_params()
+    assert {k: v for k, v in params.items() if k.startswith("innovation")} == {
         "innovation_dist": "t", "innovation_df_pooling": expected, "innovation_df_prior_scale": 5.0}
 
 
@@ -80,10 +83,11 @@ def test_fit_and_predict_passes_t_with_calendar_and_fourier_params():
     assert kw["fourier_K"] == 2
 
 
-def test_fit_and_predict_normal_passes_no_innovation_params():
+def test_fit_and_predict_normal_passes_no_df_pooling():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
-    assert not any(k.startswith("innovation") for k in m.call_args.kwargs)
+    assert m.call_args.kwargs["innovation_dist"] == "normal"
+    assert "innovation_df_pooling" not in m.call_args.kwargs
 
 
 def test_sigma_level_config_validation():
@@ -118,18 +122,20 @@ def test_sigma_level_config_accepts_seasonal_lag_only():
     (PoolingStrategy.SHARED, "shared"),
     (PoolingStrategy.PARTIAL, "partial"),
 ])
-def test_extra_sarix_params_sigma_level(pooling, expected):
+def test_config_sarix_params_sigma_level(pooling, expected):
     model = SARIXModel(_config(sigma_level=True, sigma_level_pooling=pooling, sigma_level_prior_scale=2.0,
                                sigma_level_offset_prior_scale=3.0))
-    assert model._get_extra_sarix_params(_df(), _run_config()) == {
+    params = model._config_sarix_params()
+    assert {k: v for k, v in params.items() if k.startswith("sigma_level")} == {
         "sigma_level": True, "sigma_level_pooling": expected, "sigma_level_prior_scale": 2.0,
         "sigma_level_offset_prior_scale": 3.0}
 
 
-def test_extra_sarix_params_sigma_level_passes_only_prior_scales_that_are_set():
+def test_config_sarix_params_sigma_level_passes_only_prior_scales_that_are_set():
     model = SARIXModel(_config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED,
                                sigma_level_offset_prior_scale=3.0))
-    assert model._get_extra_sarix_params(_df(), _run_config()) == {
+    params = model._config_sarix_params()
+    assert {k: v for k, v in params.items() if k.startswith("sigma_level")} == {
         "sigma_level": True, "sigma_level_pooling": "shared", "sigma_level_offset_prior_scale": 3.0}
 
 
@@ -151,10 +157,12 @@ def test_fit_and_predict_passes_sigma_level_with_t_calendar_and_fourier_params()
     assert kw["fourier_K"] == 2
 
 
-def test_fit_and_predict_default_passes_no_sigma_level_params():
+def test_fit_and_predict_default_passes_sigma_level_off():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_sarix) as m:
         SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
-    assert not any(k.startswith("sigma_level") for k in m.call_args.kwargs)
+    kw = m.call_args.kwargs
+    assert kw["sigma_level"] is False
+    assert not any(k.startswith("sigma_level_") for k in kw)
 
 
 def test_fit_and_predict_drops_non_finite_draws_before_quantiles():
