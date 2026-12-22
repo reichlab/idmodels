@@ -8,7 +8,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from idmodels.config import PoolingStrategy, PowerTransform, RunConfig, SARIXModelConfig, SourceType
+from idmodels.config import (
+    InnovationDistribution,
+    PoolingStrategy,
+    PowerTransform,
+    RunConfig,
+    SARIXModelConfig,
+    SourceType,
+)
 from idmodels.sarix import SARIXModel
 
 
@@ -54,3 +61,13 @@ def test_real_sarix_fit_with_calendar_effects(calendar_fit):
     # one effect per holiday label: christmas and new_year
     assert model.sarix_fit.samples["calendar_effect"].shape[-1] == 2
     assert model.sarix_fit.calendar_effect_sd_prior_scale == 0.5
+
+
+def test_real_sarix_fit_with_t_innovations():
+    model = SARIXModel(_config(innovation_dist=InnovationDistribution.T, innovation_df_pooling=PoolingStrategy.SHARED,
+                               innovation_df_prior_scale=5.0))
+    preds = model._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+    assert np.isfinite(preds["value"]).all()
+    assert model.sarix_fit.innovation_dist == "t"
+    assert model.sarix_fit.innovation_df_prior_scale == 5.0
+    assert "innovation_df_excess" in model.sarix_fit.samples

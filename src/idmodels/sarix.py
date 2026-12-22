@@ -19,7 +19,8 @@ from idmodels.utils import ref_date_seed
 # SARIXModelConfig fields passed to sarix.SARIX under the same name, for SARIX features that are set by the config
 # alone. A field that is None is not passed, so that SARIX's default applies. Parameters that depend on the data are
 # built by SARIXModel methods such as _calendar_sarix_params.
-SARIX_CONFIG_PARAMS = ("calendar_pooling", "calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale")
+SARIX_CONFIG_PARAMS = ("calendar_pooling", "calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale",
+                       "innovation_dist", "innovation_df_pooling", "innovation_df_prior_scale")
 
 
 class SARIXModel(IDModel):
