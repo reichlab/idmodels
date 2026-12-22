@@ -1,16 +1,16 @@
 import numpy as np
 import pytest
 
-from idmodels.sarix import _draws_to_samples_df, _implausible_bound, _select_draw_indices
+from idmodels.sarix import _cap_draws, _draw_cap, _draws_to_samples_df, _select_draw_indices
 from idmodels.sarix import _drop_bad_draws as _drop_bad_draws_impl
 
 
 def _drop_bad_draws(draws, unique_ids, num_sample_forecasts, quantiles, max_share=0.01, min_draws_for_quantiles=100,
-                    sigma_level=False, bound=None, multiple=None):
-    """_drop_bad_draws with the SARIXModelConfig defaults for its thresholds and no implausible-value bound."""
+                    sigma_level=False, keep_pos_inf=False):
+    """_drop_bad_draws with the SARIXModelConfig defaults for its thresholds."""
     return _drop_bad_draws_impl(draws, unique_ids, num_sample_forecasts, quantiles=quantiles, max_share=max_share,
                                 min_draws_for_quantiles=min_draws_for_quantiles, sigma_level=sigma_level,
-                                bound=bound, multiple=multiple)
+                                keep_pos_inf=keep_pos_inf)
 
 
 def test_select_draw_indices_is_reproducible_and_without_replacement():
@@ -52,8 +52,8 @@ def test_drop_bad_draws_drops_draw_for_every_location_and_warns():
     draws = np.arange(1200.0).reshape(200, 2, 3)
     draws[1, 0, 2] = np.nan
     draws[3, 1, 0] = np.inf
-    with pytest.warns(UserWarning, match=r"2 of 200 SARIX posterior predictive draws are implausible: 2 with "
-                                         r"NaN or inf forecasts \(in a, b\)"):
+    with pytest.warns(UserWarning, match=r"2 of 200 SARIX posterior predictive draws have NaN or inf "
+                                         r"forecasts \(in a, b\)"):
         kept = _drop_bad_draws(draws, np.array(["a", "b"]), 0, quantiles=True)
     np.testing.assert_array_equal(kept, np.delete(draws, [1, 3], axis=0))
 
@@ -107,30 +107,40 @@ def test_drop_bad_draws_uses_given_thresholds():
         _drop_bad_draws(draws, np.array(["a"]), 0, quantiles=True, max_share=0.05, min_draws_for_quantiles=98)
 
 
-def test_implausible_bound_compares_before_the_power_transform():
+def test_draw_cap_compares_before_the_power_transform():
     # power 1/4: with center 1 and largest observed value 1 (u_max = 2**4 / a**4), u = 10 * u_max is reached at
     # inc_trans_cs + 1 = 10**0.25 * 2
-    np.testing.assert_allclose(_implausible_bound(np.array([1.0, 0.0]), np.array([1.0, 0.5]), 0.25, 10.0),
+    np.testing.assert_allclose(_draw_cap(np.array([1.0, 0.0]), np.array([1.0, 0.5]), 0.25, 10.0),
                                [10**0.25 * 2 - 1, 10**0.25 * 0.5 - 0.5])
     # no power transform: u scales linearly
-    np.testing.assert_allclose(_implausible_bound(np.array([3.0]), np.array([1.0]), 1.0, 10.0), [39.0])
+    np.testing.assert_allclose(_draw_cap(np.array([3.0]), np.array([1.0]), 1.0, 10.0), [39.0])
 
 
-def test_drop_bad_draws_drops_draws_above_bound_and_counts_them_toward_max_share():
-    bound = np.array([1.0, 2.0])
+def test_drop_bad_draws_keeps_pos_inf_for_the_cap():
+    draws = np.zeros((200, 1, 3))
+    draws[0, 0, 0] = np.inf
+    draws[1, 0, 1] = -np.inf
+    draws[2, 0, 2] = np.nan
+    with pytest.warns(UserWarning, match="2 of 200"):
+        kept = _drop_bad_draws(draws, np.array(["a"]), 0, quantiles=True, keep_pos_inf=True)
+    np.testing.assert_array_equal(kept, np.delete(draws, [1, 2], axis=0))
+
+
+def test_cap_draws_caps_and_warns_with_worst_horizon_and_quantiles_at_the_cap():
+    cap = np.array([1.0, 2.0])
     draws = np.zeros((200, 2, 3))
-    draws[1, 0, 2] = 1.01  # above a's bound
-    draws[2, 1, 0] = 1.5  # below b's bound
-    draws[3, 1, 1] = np.inf
-    with pytest.warns(UserWarning, match=r"2 of 200 .* implausible: 1 with NaN or inf forecasts; 1 with forecasts "
-                                         r"above 10 times .* \(in a, b\)"):
-        kept = _drop_bad_draws(draws, np.array(["a", "b"]), 0, quantiles=True, bound=bound, multiple=10.0)
-    np.testing.assert_array_equal(kept, np.delete(draws, [1, 3], axis=0))
-    draws[4, 0, 0] = 5.0  # a third bad draw: 1.5%
-    with pytest.raises(ValueError, match="3 of 200 .* more than the 1%"):
-        _drop_bad_draws(draws, np.array(["a", "b"]), 0, quantiles=True, bound=bound, multiple=10.0)
+    draws[:3, 0, 1] = 5.0  # 1.5% of a's draws at horizon 2
+    draws[3, 0, 2] = np.inf  # 0.5% at horizon 3
+    draws[4, 1, 0] = 1.5  # below b's cap
+    with pytest.warns(UserWarning, match=r"at 5 times .* any horizon: a: 1\.5% at horizon 2, so quantiles 0\.99 may be "
+                                         r"the cap\. The cap can hide a bad fit\. Check the input data") as record:
+        capped = _cap_draws(draws, np.array(["a", "b"]), cap, 5.0, q_levels=[0.5, 0.975, 0.99], sigma_level=False)
+    assert "b:" not in str(record[0].message)
+    expected = draws.copy()
+    expected[:4, 0, 1:] = np.minimum(expected[:4, 0, 1:], 1.0)
+    np.testing.assert_array_equal(capped, expected)
 
 
-def test_drop_bad_draws_ignores_large_values_without_bound():
-    draws = np.full((4, 1, 3), 1e9)
-    assert _drop_bad_draws(draws, np.array(["a"]), 0, quantiles=False) is draws
+def test_cap_draws_leaves_draws_below_cap_unchanged():
+    draws = np.ones((4, 1, 3))
+    assert _cap_draws(draws, np.array(["a"]), np.array([1.0]), 5.0, q_levels=[0.99], sigma_level=False) is draws

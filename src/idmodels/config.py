@@ -168,16 +168,16 @@ class SARIXModelConfig(ModelConfig):
     sigma_level_pooling: PoolingStrategy | None = None
     sigma_level_prior_scale: float | None = None
     sigma_level_offset_prior_scale: float | None = None
-    # checks on SARIX's posterior predictive draws, for every SARIX model. Implausible draws are dropped for all
-    # locations, with a warning: those with NaN or inf forecasts and, unless implausible_draw_multiple is None, those
-    # with forecasts above implausible_draw_multiple times the location's largest value in the fit window, compared
-    # before the power transform (incidence plus any floors and offsets). The run fails if more than
-    # max_dropped_draw_share of the draws are dropped or, when quantiles are requested, if fewer than
+    # checks on SARIX's posterior predictive draws, for every SARIX model. Unless draw_cap_multiple is None, forecasts
+    # above draw_cap_multiple times the location's largest value in the fit window, compared before the power
+    # transform (incidence plus any floors and offsets), are capped at that value, with a warning. Draws with NaN or
+    # inf forecasts (with a cap, +inf is capped instead) are dropped for all locations, with a warning. The run fails
+    # if more than max_dropped_draw_share of the draws are dropped or, when quantiles are requested, if fewer than
     # min_kept_draws_for_quantiles are left. The dropped draws are the extreme upper tail, so dropping more than 1%
     # leaves a 0.99 quantile that no longer means much
     max_dropped_draw_share: float = 0.01
     min_kept_draws_for_quantiles: int = 100
-    implausible_draw_multiple: float | None = 10.0
+    draw_cap_multiple: float | None = 5.0
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
@@ -241,7 +241,7 @@ class SARIXModelConfig(ModelConfig):
         elif self.calendar_pooling is not None:
             raise ValueError("calendar_pooling should not be specified when calendar_holidays is empty")
         for name in ("calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale", "innovation_df_prior_scale",
-                     "implausible_draw_multiple"):
+                     "draw_cap_multiple"):
             value = getattr(self, name)
             if value is not None and not _positive_finite(value):
                 raise ValueError(f"{name} must be positive and finite or None, got {value}")

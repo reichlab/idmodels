@@ -23,9 +23,9 @@ def _config(config_class=SARIXModelConfig, **kwargs):
                         power_transform=PowerTransform.FOURTH_ROOT, **{"p": 1, **kwargs})
 
 
-def _run_config():
+def _run_config(**kwargs):
     return RunConfig(disease=None, ref_date=datetime.date(2023, 12, 23), output_root=None, artifact_store_root=None,
-                     max_horizon=4, states=["US"], hsas=[], q_levels=[0.5], q_labels=["0.5"])
+                     max_horizon=4, states=["US"], hsas=[], q_levels=[0.5], q_labels=["0.5"], **kwargs)
 
 
 def _df():
@@ -187,8 +187,14 @@ def test_fit_and_predict_drops_non_finite_draws_before_quantiles():
         fit.predictions[1, 0, 2, 0] = np.nan
         return fit
     cfg = _config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED)
-    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="2 of 200"):
+    # with the cap, +inf is capped and only the NaN draw is dropped
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="1 of 200"), \
+            pytest.warns(UserWarning, match="Capped"):
         preds = SARIXModel(cfg)._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+    assert np.isfinite(preds["value"]).all()
+    # without the cap, both are dropped
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=fake), pytest.warns(UserWarning, match="2 of 200"):
+        preds = SARIXModel(_config(draw_cap_multiple=None))._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
     assert np.isfinite(preds["value"]).all()
 
 
@@ -211,13 +217,16 @@ def _fake_with_runaway_draw(**kwargs):
     return fit
 
 
-def test_fit_and_predict_drops_implausible_draws():
+def test_fit_and_predict_caps_runaway_draws():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_with_runaway_draw), \
-            pytest.warns(UserWarning, match=r"1 of 200 .* above 10 times .* \(in state01\).* the 199 remaining"):
-        SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+            pytest.warns(UserWarning, match=r"Capped .* at 5 times .* state01: 0\.5% at horizon 4"):
+        preds = SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config(num_sample_forecasts=200))
+    assert preds["value"].max() < 1e6
 
 
 def test_fit_and_predict_keeps_large_draws_without_multiple(recwarn):
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_with_runaway_draw):
-        SARIXModel(_config(implausible_draw_multiple=None))._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
-    assert not [w for w in recwarn.list if "implausible" in str(w.message)]
+        preds = SARIXModel(_config(draw_cap_multiple=None))._fit_and_predict(
+            _df(), ["inc_trans_cs"], _run_config(num_sample_forecasts=200))
+    assert preds["value"].max() == 1e6
+    assert not [w for w in recwarn.list if "Capped" in str(w.message)]
