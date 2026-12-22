@@ -17,7 +17,7 @@ dependencies = [
     "numpy",
     "pandas~=2.0",  # pandas 3.0 breaks compatibility; remove cap once validated
     "s3fs",
-    "sarix @ git+https://github.com/reichlab/sarix@03b063e811900765424e0aad29adaeec579c1f1d",
+    "sarix @ git+https://github.com/reichlab/sarix@e4ea0ee923d04185689ca974975c9f473100e2c9",
     "scikit-learn",
     "tqdm",
     "timeseriesutils @ git+https://github.com/reichlab/timeseriesutils"
