@@ -620,7 +620,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "s3fs" },
-    { name = "sarix", git = "https://github.com/reichlab/sarix?rev=b7b54fbe6fe58f51392a1d8212535cac1839c386" },
+    { name = "sarix", git = "https://github.com/reichlab/sarix?rev=13cd0a9de4a402401f24573629989ae647436219" },
     { name = "scikit-learn" },
     { name = "timeseriesutils", git = "https://github.com/reichlab/timeseriesutils" },
     { name = "tqdm" },
@@ -1684,7 +1684,7 @@ wheels = [
 [[package]]
 name = "sarix"
 version = "0.2.0"
-source = { git = "https://github.com/reichlab/sarix?rev=b7b54fbe6fe58f51392a1d8212535cac1839c386#b7b54fbe6fe58f51392a1d8212535cac1839c386" }
+source = { git = "https://github.com/reichlab/sarix?rev=13cd0a9de4a402401f24573629989ae647436219#13cd0a9de4a402401f24573629989ae647436219" }
 dependencies = [
     { name = "jax" },
     { name = "matplotlib" },

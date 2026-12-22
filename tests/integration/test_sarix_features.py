@@ -71,3 +71,13 @@ def test_real_sarix_fit_with_t_innovations():
     assert model.sarix_fit.innovation_dist == "t"
     assert model.sarix_fit.innovation_df_prior_scale == 5.0
     assert "innovation_df_excess" in model.sarix_fit.samples
+
+
+def test_real_sarix_fit_with_sigma_level():
+    model = SARIXModel(_config(sigma_level=True, sigma_level_pooling=PoolingStrategy.SHARED,
+                               sigma_level_offset_prior_scale=1.5))
+    preds = model._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
+    assert np.isfinite(preds["value"]).all()
+    assert model.sarix_fit.sigma_level
+    assert model.sarix_fit.sigma_level_offset_prior_scale == 1.5
+    assert "sigma_level_offset" in model.sarix_fit.samples

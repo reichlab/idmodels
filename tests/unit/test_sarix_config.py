@@ -64,3 +64,29 @@ def test_intercept_pooling_requires_include_intercept():
 def test_invalid_pooling_value_raises():
     with pytest.raises(ValueError, match="'pooled' is not a valid PoolingStrategy"):
         _make_config(theta_pooling="pooled")
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"max_dropped_draw_share": -0.1}, "max_dropped_draw_share must be between 0 and 1"),
+    ({"max_dropped_draw_share": 1.5}, "max_dropped_draw_share must be between 0 and 1"),
+    ({"max_dropped_draw_share": float("nan")}, "max_dropped_draw_share must be between 0 and 1"),
+    ({"min_kept_draws_for_quantiles": 0}, "min_kept_draws_for_quantiles must be a positive integer"),
+    ({"min_kept_draws_for_quantiles": 10.5}, "min_kept_draws_for_quantiles must be a positive integer"),
+    ({"min_kept_draws_for_quantiles": True}, "min_kept_draws_for_quantiles must be a positive integer"),
+    ({"draw_cap_multiple": 0.5}, "draw_cap_multiple must be finite and at least 1 or None"),
+    ({"draw_cap_multiple": float("inf")}, "draw_cap_multiple must be finite and at least 1 or None"),
+    ({"draw_cap_multiple": float("nan")}, "draw_cap_multiple must be finite and at least 1 or None"),
+    ({"max_capped_draw_share": 1.5}, "max_capped_draw_share must be between 0 and 1"),
+    ({"max_capped_draw_share": float("nan")}, "max_capped_draw_share must be between 0 and 1"),
+])
+def test_draw_check_thresholds_validated(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        _make_config(SARIXModelConfig, **kwargs)
+
+
+def test_draw_check_thresholds_defaults_and_off():
+    config = _make_config(SARIXModelConfig)
+    assert (config.max_dropped_draw_share, config.min_kept_draws_for_quantiles, config.draw_cap_multiple,
+            config.max_capped_draw_share) == (0.01, 100, 5.0, 0.25)
+    assert _make_config(SARIXModelConfig, draw_cap_multiple=1).draw_cap_multiple == 1
+    assert _make_config(SARIXModelConfig, draw_cap_multiple=None).draw_cap_multiple is None

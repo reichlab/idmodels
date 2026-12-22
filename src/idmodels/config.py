@@ -156,10 +156,34 @@ class SARIXModelConfig(ModelConfig):
     innovation_dist: InnovationDistribution = InnovationDistribution.NORMAL
     innovation_df_pooling: PoolingStrategy | None = None
     innovation_df_prior_scale: float | None = None
+    # level-dependent innovation sd (formulas and priors in sarix's SARIX docs). With sigma_level, the innovation sd of
+    # each modeled variable (inc_trans_cs and any x covariates) at week t is sigma * softplus(a + b * z) / softplus(a).
+    # z is the variable's value at week t - 1 (with calendar effects divided out, if any) minus its mean over the fit
+    # window for that location, b is a fitted coefficient and a is a fitted offset, one per variable and shared
+    # across locations. sigma_level_pooling is required with sigma_level and pools only b across locations
+    # (UNSHARED, SHARED, or PARTIAL). Needs d = D = 0 and p > 0 or P > 0.
+    # sigma_level_prior_scale and sigma_level_offset_prior_scale: None (the default) leaves the argument out of the
+    # SARIX call, so SARIX's own default applies
+    sigma_level: bool = False
+    sigma_level_pooling: PoolingStrategy | None = None
+    sigma_level_prior_scale: float | None = None
+    sigma_level_offset_prior_scale: float | None = None
+    # checks on SARIX's posterior predictive draws, for every SARIX model. Unless draw_cap_multiple (at least 1) is
+    # None, forecasts above draw_cap_multiple times the location's largest value in the fit window, compared before
+    # the power transform (incidence plus any floors and offsets), are capped at that value, with a warning. The run
+    # fails if, for any location and horizon, more than max_capped_draw_share of the draws are capped: at 25%, the
+    # 0.75 quantile and above are the cap, a sign of a broken fit. Draws with NaN or inf forecasts (with a cap, +inf
+    # is capped instead) are dropped for all locations, with a warning. The run fails if more than
+    # max_dropped_draw_share of the draws are dropped or, when quantiles are requested, if fewer than
+    # min_kept_draws_for_quantiles are left
+    max_dropped_draw_share: float = 0.01
+    min_kept_draws_for_quantiles: int = 100
+    draw_cap_multiple: float | None = 5.0
+    max_capped_draw_share: float = 0.25
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
-                                                            "innovation_df_pooling")
+                                                            "innovation_df_pooling", "sigma_level_pooling")
 
     def __post_init__(self):
         super().__post_init__()
@@ -186,6 +210,22 @@ class SARIXModelConfig(ModelConfig):
             raise ValueError("innovation_df_pooling must be specified when innovation_dist is T")
         if self.innovation_dist is InnovationDistribution.NORMAL and self.innovation_df_pooling is not None:
             raise ValueError("innovation_df_pooling should not be specified when innovation_dist is NORMAL")
+        # a string such as "false" from a YAML or JSON config would otherwise count as True
+        if not isinstance(self.sigma_level, bool):
+            raise ValueError(f"sigma_level must be True or False, got {self.sigma_level!r}")
+        if self.sigma_level and self.sigma_level_pooling is None:
+            raise ValueError("sigma_level_pooling must be specified when sigma_level is True")
+        if not self.sigma_level and self.sigma_level_pooling is not None:
+            raise ValueError("sigma_level_pooling should not be specified when sigma_level is False")
+        if self.sigma_level:
+            if self.d != 0 or self.D != 0:
+                raise ValueError(f"sigma_level requires d = 0 and D = 0, got d = {self.d} and D = {self.D}")
+            if self.p == 0 and self.P == 0:
+                raise ValueError("sigma_level requires at least one autoregressive lag (p > 0 or P > 0)")
+            for name in ("sigma_level_prior_scale", "sigma_level_offset_prior_scale"):
+                value = getattr(self, name)
+                if value is not None and not _positive_finite(value):
+                    raise ValueError(f"{name} must be positive and finite or None, got {value}")
         if self.calendar_holidays:
             if len(set(self.calendar_holidays)) != len(self.calendar_holidays):
                 raise ValueError(f"calendar_holidays must be distinct, got {self.calendar_holidays}")
@@ -206,10 +246,20 @@ class SARIXModelConfig(ModelConfig):
             value = getattr(self, name)
             if value is not None and not _positive_finite(value):
                 raise ValueError(f"{name} must be positive and finite or None, got {value}")
+        multiple = self.draw_cap_multiple
+        if multiple is not None and not (math.isfinite(multiple) and multiple >= 1):
+            raise ValueError(f"draw_cap_multiple must be finite and at least 1 or None, got {multiple}")
+        for name in ("max_dropped_draw_share", "max_capped_draw_share"):
+            if not 0 <= getattr(self, name) <= 1:
+                raise ValueError(f"{name} must be between 0 and 1, got {getattr(self, name)}")
+        min_draws = self.min_kept_draws_for_quantiles
+        if isinstance(min_draws, bool) or not isinstance(min_draws, int) or min_draws < 1:
+            raise ValueError(f"min_kept_draws_for_quantiles must be a positive integer, got {min_draws!r}")
 
     def _pooling_fields(self) -> list[str]:
         """Names of the pooling fields to validate, extended by subclasses."""
-        return ["theta_pooling", "sigma_pooling", "intercept_pooling", "calendar_pooling", "innovation_df_pooling"]
+        return ["theta_pooling", "sigma_pooling", "intercept_pooling", "calendar_pooling", "innovation_df_pooling",
+                "sigma_level_pooling"]
 
 
 @dataclass
