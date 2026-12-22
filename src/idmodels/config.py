@@ -168,16 +168,18 @@ class SARIXModelConfig(ModelConfig):
     sigma_level_pooling: PoolingStrategy | None = None
     sigma_level_prior_scale: float | None = None
     sigma_level_offset_prior_scale: float | None = None
-    # checks on SARIX's posterior predictive draws, for every SARIX model. Unless draw_cap_multiple is None, forecasts
-    # above draw_cap_multiple times the location's largest value in the fit window, compared before the power
-    # transform (incidence plus any floors and offsets), are capped at that value, with a warning. Draws with NaN or
-    # inf forecasts (with a cap, +inf is capped instead) are dropped for all locations, with a warning. The run fails
-    # if more than max_dropped_draw_share of the draws are dropped or, when quantiles are requested, if fewer than
-    # min_kept_draws_for_quantiles are left. The dropped draws are the extreme upper tail, so dropping more than 1%
-    # leaves a 0.99 quantile that no longer means much
+    # checks on SARIX's posterior predictive draws, for every SARIX model. Unless draw_cap_multiple (at least 1) is
+    # None, forecasts above draw_cap_multiple times the location's largest value in the fit window, compared before
+    # the power transform (incidence plus any floors and offsets), are capped at that value, with a warning. The run
+    # fails if, for any location and horizon, more than max_capped_draw_share of the draws are capped: at 25%, the
+    # 0.75 quantile and above are the cap, a sign of a broken fit. Draws with NaN or inf forecasts (with a cap, +inf
+    # is capped instead) are dropped for all locations, with a warning. The run fails if more than
+    # max_dropped_draw_share of the draws are dropped or, when quantiles are requested, if fewer than
+    # min_kept_draws_for_quantiles are left
     max_dropped_draw_share: float = 0.01
     min_kept_draws_for_quantiles: int = 100
     draw_cap_multiple: float | None = 5.0
+    max_capped_draw_share: float = 0.25
 
     # pooling fields that accept PoolingStrategy.PARTIAL
     PARTIAL_POOLING_FIELDS: ClassVar[tuple[str, ...]] = ("intercept_pooling", "calendar_pooling",
@@ -240,13 +242,16 @@ class SARIXModelConfig(ModelConfig):
                 raise ValueError("calendar_pooling must be specified when calendar_holidays is non-empty")
         elif self.calendar_pooling is not None:
             raise ValueError("calendar_pooling should not be specified when calendar_holidays is empty")
-        for name in ("calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale", "innovation_df_prior_scale",
-                     "draw_cap_multiple"):
+        for name in ("calendar_effect_sd_prior_scale", "calendar_effect_mu_prior_scale", "innovation_df_prior_scale"):
             value = getattr(self, name)
             if value is not None and not _positive_finite(value):
                 raise ValueError(f"{name} must be positive and finite or None, got {value}")
-        if not 0 <= self.max_dropped_draw_share <= 1:
-            raise ValueError(f"max_dropped_draw_share must be between 0 and 1, got {self.max_dropped_draw_share}")
+        multiple = self.draw_cap_multiple
+        if multiple is not None and not (math.isfinite(multiple) and multiple >= 1):
+            raise ValueError(f"draw_cap_multiple must be finite and at least 1 or None, got {multiple}")
+        for name in ("max_dropped_draw_share", "max_capped_draw_share"):
+            if not 0 <= getattr(self, name) <= 1:
+                raise ValueError(f"{name} must be between 0 and 1, got {getattr(self, name)}")
         min_draws = self.min_kept_draws_for_quantiles
         if isinstance(min_draws, bool) or not isinstance(min_draws, int) or min_draws < 1:
             raise ValueError(f"min_kept_draws_for_quantiles must be a positive integer, got {min_draws!r}")

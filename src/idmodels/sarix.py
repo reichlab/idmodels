@@ -116,7 +116,7 @@ class SARIXModel(IDModel):
                                 keep_pos_inf=cap is not None)
         if cap is not None:
             draws = _cap_draws(draws, unique_ids, cap, cfg.draw_cap_multiple, q_levels=run_config.q_levels,
-                               sigma_level=cfg.sigma_level)
+                               max_share=cfg.max_capped_draw_share, sigma_level=cfg.sigma_level)
 
         # quantile and/or sample blocks; RunConfig.validate() ensures at least one is requested
         blocks = []
@@ -269,6 +269,11 @@ def _draw_cap(max_obs: np.ndarray, center: np.ndarray, power: float, multiple: f
     return multiple**power * (max_obs + center) - center
 
 
+def _percent(share: float) -> str:
+    """A share as a percentage, without rounding small shares to 0%."""
+    return f"{share * 100:g}%"
+
+
 def _fit_check_advice(sigma_level: bool) -> str:
     advice = "Check the input data for missing or extreme values and the fit (divergences, convergence)."
     if sigma_level:
@@ -300,7 +305,7 @@ def _drop_bad_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample_foreca
     msg = (f"{n_bad} of {n_draws} SARIX posterior predictive draws have NaN or inf forecasts (in "
            f"{', '.join(map(str, bad_ids))}). {_fit_check_advice(sigma_level)}")
     if n_bad > max_share * n_draws:
-        raise ValueError(f"{msg} That is more than the {max_share:.0%} that may be dropped.")
+        raise ValueError(f"{msg} That is more than the {_percent(max_share)} that may be dropped.")
     if n_kept < num_sample_forecasts:
         raise ValueError(f"{msg} The {n_kept} remaining draws are fewer than num_sample_forecasts "
                          f"({num_sample_forecasts}).")
@@ -308,34 +313,40 @@ def _drop_bad_draws(draws: np.ndarray, unique_ids: np.ndarray, num_sample_foreca
         raise ValueError(f"{msg} The {n_kept} remaining draws are too few to compute quantiles from (at least "
                          f"{min_draws_for_quantiles} are needed).")
     warnings.warn(f"{msg} Dropping them for all locations: quantiles and samples come from the "
-                  f"{n_kept} remaining draws, which understates the upper tail.", stacklevel=2)
+                  f"{n_kept} remaining draws.", stacklevel=2)
     return draws[~bad]
 
 
 def _cap_draws(draws: np.ndarray, unique_ids: np.ndarray, cap: np.ndarray, multiple: float, *,
-               q_levels: list[float], sigma_level: bool) -> np.ndarray:
+               q_levels: list[float], max_share: float, sigma_level: bool) -> np.ndarray:
     """
     Cap the posterior predictive draws (shape (num_draws, n_locations, max_horizon), with no NaN) at the per-location
-    cap from _draw_cap with the given multiple. If any are capped, warns with each affected location's largest share of
-    capped draws over the horizons, and the requested quantile levels (q_levels) that may then be the cap itself.
-    sigma_level says whether the model has a level-dependent innovation sd, a possible cause.
+    cap from _draw_cap with the given multiple. If any are capped, warns with each affected location's largest number
+    of capped draws over the horizons, and the requested quantile levels (q_levels) that may then be the cap itself.
+    Raises instead if, for any location and horizon, more than max_share of the draws are capped. sigma_level says
+    whether the model has a level-dependent innovation sd, a possible cause.
     """
     above = draws > cap[None, :, None]
     if not above.any():
         return draws
-    shares = above.mean(axis=0)  # (n_locations, max_horizon)
+    n_draws = draws.shape[0]
+    counts = above.sum(axis=0)  # (n_locations, max_horizon)
+    shares = counts / n_draws
     parts = []
-    for i in np.flatnonzero(shares.max(axis=1) > 0):
-        h = int(shares[i].argmax())
-        part = f"{unique_ids[i]}: {shares[i, h]:.1%} at horizon {h + 1}"
+    for i in np.flatnonzero(counts.max(axis=1) > 0):
+        h = int(counts[i].argmax())
+        part = f"{unique_ids[i]}: {counts[i, h]} of {n_draws} at horizon {h + 1}"
         at_cap = [q for q in q_levels if q > 1 - shares[i, h]]
         if at_cap:
             part += f", so quantiles {', '.join(f'{q:g}' for q in at_cap)} may be the cap"
         parts.append(part)
-    warnings.warn(f"Capped SARIX posterior predictive draws at {multiple:g} times the location's largest value in "
-                  f"the fit window, compared before the power transform. Largest share of draws capped at any "
-                  f"horizon: {'; '.join(parts)}. The cap can hide a bad fit. {_fit_check_advice(sigma_level)}",
-                  stacklevel=2)
+    msg = (f"Capped SARIX posterior predictive draws at {multiple:g} times the location's largest value in the fit "
+           f"window, compared before the power transform. Largest number of draws capped at any horizon: "
+           f"{'; '.join(parts)}.")
+    if shares.max() > max_share:
+        raise ValueError(f"{msg} That is more than the {_percent(max_share)} of draws that may be capped for a "
+                         f"location and horizon. {_fit_check_advice(sigma_level)}")
+    warnings.warn(f"{msg} The cap can hide a bad fit. {_fit_check_advice(sigma_level)}", stacklevel=2)
     return np.minimum(draws, cap[None, :, None])
 
 

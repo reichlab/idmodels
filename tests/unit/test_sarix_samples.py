@@ -132,9 +132,10 @@ def test_cap_draws_caps_and_warns_with_worst_horizon_and_quantiles_at_the_cap():
     draws[:3, 0, 1] = 5.0  # 1.5% of a's draws at horizon 2
     draws[3, 0, 2] = np.inf  # 0.5% at horizon 3
     draws[4, 1, 0] = 1.5  # below b's cap
-    with pytest.warns(UserWarning, match=r"at 5 times .* any horizon: a: 1\.5% at horizon 2, so quantiles 0\.99 may be "
-                                         r"the cap\. The cap can hide a bad fit\. Check the input data") as record:
-        capped = _cap_draws(draws, np.array(["a", "b"]), cap, 5.0, q_levels=[0.5, 0.975, 0.99], sigma_level=False)
+    with pytest.warns(UserWarning, match=r"at 5 times .* any horizon: a: 3 of 200 at horizon 2, so quantiles 0\.99 may "
+                                         r"be the cap\. The cap can hide a bad fit\. Check the input data") as record:
+        capped = _cap_draws(draws, np.array(["a", "b"]), cap, 5.0, q_levels=[0.5, 0.975, 0.99], max_share=0.25,
+                            sigma_level=False)
     assert "b:" not in str(record[0].message)
     expected = draws.copy()
     expected[:4, 0, 1:] = np.minimum(expected[:4, 0, 1:], 1.0)
@@ -143,4 +144,25 @@ def test_cap_draws_caps_and_warns_with_worst_horizon_and_quantiles_at_the_cap():
 
 def test_cap_draws_leaves_draws_below_cap_unchanged():
     draws = np.ones((4, 1, 3))
-    assert _cap_draws(draws, np.array(["a"]), np.array([1.0]), 5.0, q_levels=[0.99], sigma_level=False) is draws
+    assert _cap_draws(draws, np.array(["a"]), np.array([1.0]), 5.0, q_levels=[0.99], max_share=0.25,
+                      sigma_level=False) is draws
+
+
+def test_cap_draws_raises_above_max_share_for_a_location_and_horizon():
+    draws = np.zeros((200, 2, 3))
+    draws[:50, 0, 2] = np.inf  # 25% of a's draws at horizon 3: allowed
+    draws[:10, 1, 0] = 9.0  # 5% of b's
+    with pytest.warns(UserWarning, match="a: 50 of 200 at horizon 3"):
+        _cap_draws(draws, np.array(["a", "b"]), np.array([1.0, 1.0]), 5.0, q_levels=[0.99], max_share=0.25,
+                   sigma_level=False)
+    draws[50, 0, 2] = 2.0  # 25.5%
+    with pytest.raises(ValueError, match=r"a: 51 of 200 at horizon 3.* more than the 25% of draws that may be capped"):
+        _cap_draws(draws, np.array(["a", "b"]), np.array([1.0, 1.0]), 5.0, q_levels=[0.99], max_share=0.25,
+                   sigma_level=False)
+
+
+def test_drop_bad_draws_shows_small_max_share_without_rounding():
+    draws = np.zeros((200, 1, 2))
+    draws[:2, 0, 0] = np.nan  # 1%
+    with pytest.raises(ValueError, match=r"more than the 0\.5% that may be dropped"):
+        _drop_bad_draws(draws, np.array(["a"]), 0, quantiles=False, max_share=0.005)

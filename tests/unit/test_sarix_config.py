@@ -73,8 +73,11 @@ def test_invalid_pooling_value_raises():
     ({"min_kept_draws_for_quantiles": 0}, "min_kept_draws_for_quantiles must be a positive integer"),
     ({"min_kept_draws_for_quantiles": 10.5}, "min_kept_draws_for_quantiles must be a positive integer"),
     ({"min_kept_draws_for_quantiles": True}, "min_kept_draws_for_quantiles must be a positive integer"),
-    ({"draw_cap_multiple": 0.0}, "draw_cap_multiple must be positive and finite or None"),
-    ({"draw_cap_multiple": float("inf")}, "draw_cap_multiple must be positive and finite or None"),
+    ({"draw_cap_multiple": 0.5}, "draw_cap_multiple must be finite and at least 1 or None"),
+    ({"draw_cap_multiple": float("inf")}, "draw_cap_multiple must be finite and at least 1 or None"),
+    ({"draw_cap_multiple": float("nan")}, "draw_cap_multiple must be finite and at least 1 or None"),
+    ({"max_capped_draw_share": 1.5}, "max_capped_draw_share must be between 0 and 1"),
+    ({"max_capped_draw_share": float("nan")}, "max_capped_draw_share must be between 0 and 1"),
 ])
 def test_draw_check_thresholds_validated(kwargs, match):
     with pytest.raises(ValueError, match=match):
@@ -83,6 +86,7 @@ def test_draw_check_thresholds_validated(kwargs, match):
 
 def test_draw_check_thresholds_defaults_and_off():
     config = _make_config(SARIXModelConfig)
-    assert (config.max_dropped_draw_share, config.min_kept_draws_for_quantiles,
-            config.draw_cap_multiple) == (0.01, 100, 5.0)
+    assert (config.max_dropped_draw_share, config.min_kept_draws_for_quantiles, config.draw_cap_multiple,
+            config.max_capped_draw_share) == (0.01, 100, 5.0, 0.25)
+    assert _make_config(SARIXModelConfig, draw_cap_multiple=1).draw_cap_multiple == 1
     assert _make_config(SARIXModelConfig, draw_cap_multiple=None).draw_cap_multiple is None

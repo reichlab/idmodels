@@ -198,7 +198,7 @@ def test_fit_and_predict_drops_non_finite_draws_before_quantiles():
     assert np.isfinite(preds["value"]).all()
 
 
-def test_fit_and_predict_uses_configured_non_finite_share():
+def test_fit_and_predict_uses_configured_max_dropped_draw_share():
     def fake(**kwargs):
         xy = kwargs["xy"]
         fit = SimpleNamespace(predictions=np.zeros((200, xy.shape[0], kwargs["forecast_horizon"], xy.shape[-1])))
@@ -219,9 +219,15 @@ def _fake_with_runaway_draw(**kwargs):
 
 def test_fit_and_predict_caps_runaway_draws():
     with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_with_runaway_draw), \
-            pytest.warns(UserWarning, match=r"Capped .* at 5 times .* state01: 0\.5% at horizon 4"):
+            pytest.warns(UserWarning, match=r"Capped .* at 5 times .* state01: 1 of 200 at horizon 4"):
         preds = SARIXModel(_config())._fit_and_predict(_df(), ["inc_trans_cs"], _run_config(num_sample_forecasts=200))
     assert preds["value"].max() < 1e6
+
+
+def test_fit_and_predict_uses_configured_max_capped_draw_share():
+    with patch("idmodels.sarix.sarix.SARIX", side_effect=_fake_with_runaway_draw), \
+            pytest.raises(ValueError, match="more than the 0.1% of draws that may be capped"):
+        SARIXModel(_config(max_capped_draw_share=0.001))._fit_and_predict(_df(), ["inc_trans_cs"], _run_config())
 
 
 def test_fit_and_predict_keeps_large_draws_without_multiple(recwarn):
