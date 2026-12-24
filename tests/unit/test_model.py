@@ -1,6 +1,6 @@
 import datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pandas as pd
 import pytest
@@ -205,6 +205,74 @@ def test_drop_incomplete_locations_uses_given_latest_week():
                                        "wk_end_date": pd.Timestamp("2026-10-24"), "inc": 3.0}])])
     pd.testing.assert_frame_equal(model._drop_incomplete_locations(df, latest=pd.Timestamp("2026-10-17")), df)
     assert model.dropped_unique_ids == []
+
+
+def _location_rows(*locations):
+    """One complete row for each (agg_level, location, source)."""
+    return pd.DataFrame([{"agg_level": agg_level, "location": location, "unique_id": agg_level + location,
+                          "source": source, "wk_end_date": pd.Timestamp("2026-10-17"), "inc": 1.0}
+                         for agg_level, location, source in locations])
+
+
+@pytest.mark.parametrize("states, hsas, expected", [
+    (["US", "01"], ["143"], []),
+    (["US", "01", "72", "72"], ["143", "999"], ["hsa999", "state72"]),
+    (["25"], [], ["state25"]),  # only has rows from another source
+    (["43"], [], ["state43"]),  # not matched by HSA 143
+])
+def test_missing_locations(states, hsas, expected):
+    model = _FakeModel(model_config=Mock(main_source=SourceType.NSSP))
+    # SMH's synthetic location has no main-source rows, but isn't requested by itself
+    df = _location_rows(("national", "US", "nssp"), ("state", "01", "nssp"), ("hsa", "143", "nssp"),
+                        ("state", "25", "nhsn"), ("state", "syn-01", "smh"))
+    assert model._missing_locations(df, Mock(states=states, hsas=hsas)) == expected
+
+
+def test_missing_locations_names_national():
+    model = _FakeModel(model_config=Mock(main_source=SourceType.NSSP))
+    df = _location_rows(("state", "01", "nssp"))
+    assert model._missing_locations(df, Mock(states=["US", "01"], hsas=[])) == ["nationalUS"]
+
+
+def test_drop_incomplete_locations_includes_missing():
+    """Locations with no main-source rows are reported with the incomplete ones, and their other rows are dropped."""
+    model = _FakeModel(model_config=Mock(main_source=SourceType.NSSP))
+    df = pd.concat([_two_week_df({"state13": float("nan"), "state25": 2.0}), _location_rows(("state", "72", "nhsn"))])
+
+    with pytest.warns(UserWarning, match=r"Dropping 2 location\(s\).*\['state13', 'state72'\]; "
+                                         r"no main-source rows at all for \['state72'\]"):
+        out = model._drop_incomplete_locations(df, missing=["state72"])
+
+    assert set(out["unique_id"]) == {"state25"}
+    assert model.dropped_unique_ids == ["state13", "state72"]
+
+
+def test_drop_incomplete_locations_raises_when_no_main_source_rows():
+    model = _FakeModel(model_config=Mock(main_source=SourceType.NSSP))
+    with pytest.raises(ValueError, match=r"Every location is missing .* \(no main-source rows\)"):
+        model._drop_incomplete_locations(_location_rows(("state", "72", "nhsn")), missing=["state72"])
+
+
+def test_run_raises_for_missing_locations_unless_dropped():
+    class _FittingReached(Exception):
+        pass
+
+    model = _FakeModel(model_config=Mock(main_source=SourceType.NSSP))
+    run_config = RunConfig(disease=Disease.FLU, ref_date=datetime.date(2026, 10, 24), output_root=Path("model-output"),
+                           artifact_store_root=None, max_horizon=3, states=["US", "72"], hsas=[], q_levels=[0.5],
+                           q_labels=["0.5"])
+    df = _location_rows(("national", "US", "nssp"))
+
+    with patch.object(model, "_build_sources"), patch.object(model, "_build_transform", side_effect=_FittingReached), \
+            patch("idmodels.model.PopulationData"), patch("idmodels.model.DiseaseDataLoader") as loader:
+        loader.return_value.load.return_value = df
+        with pytest.raises(ValueError, match=r"No nssp rows for requested location\(s\): \['state72'\]"):
+            model.run(run_config)
+
+        run_config.drop_incomplete_locations = True
+        with pytest.warns(UserWarning, match=r"Dropping 1 location\(s\).*\['state72'\]"), pytest.raises(_FittingReached):
+            model.run(run_config)
+    assert model.dropped_unique_ids == ["state72"]
 
 
 def _run_config(ref_date="2026-10-24", max_data_lag_weeks=1):

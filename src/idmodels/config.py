@@ -85,7 +85,8 @@ class RunConfig:
     # that require a full location set. Mainly needed for SARIX, which can't fit a trailing NaN (GBQR can predict
     # from a NaN feature row). Dropping removes the location's whole history, which also affects other locations'
     # fits: it leaves SARIX's pooled fit, and with GBQR's directional wave features, it disappears as a neighbor
-    # for all weeks, not just the latest
+    # for all weeks, not just the latest. Requested locations with no main-source rows at all are treated the same way;
+    # when this is False, they raise an error
     drop_incomplete_locations: bool = False
     # raise an error if the latest main-source week with a non-NaN value is older than ref_date minus this many weeks,
     # i.e. the source hasn't published the expected week yet (forecasting from stale data would silently shift every
