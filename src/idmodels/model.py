@@ -54,8 +54,12 @@ class IDModel(ABC):
         df = self._filter_locations(df, run_config)
         df["unique_id"] = df["agg_level"] + df["location"]
         self._raise_if_stale(df, run_config)
+        missing = self._missing_locations(df, run_config)
         if run_config.drop_incomplete_locations:
-            df = self._drop_incomplete_locations(df, latest=self._expected_week(run_config))
+            df = self._drop_incomplete_locations(df, latest=self._expected_week(run_config), missing=missing)
+        elif missing:
+            raise ValueError(f"No {self.model_config.main_source.value} rows for requested location(s): {missing}. "
+                             f"Set RunConfig.drop_incomplete_locations=True to forecast without them.")
 
         transform = self._build_transform()
         df = transform.apply(df)
@@ -162,6 +166,16 @@ class IDModel(ABC):
         return pd.concat([df_states, df_hsas], join="inner", axis=0)
 
 
+    def _missing_locations(self, df: pd.DataFrame, run_config: RunConfig) -> list[str]:
+        """The unique_ids of requested locations with no main-source rows at all, matched as in _filter_locations()."""
+        main = df.loc[df["source"] == self.model_config.main_source.value]
+        is_hsa = main["agg_level"] == "hsa"
+        states = set(run_config.states) - set(main.loc[~is_hsa, "location"].str[-2:])
+        hsas = set(run_config.hsas) - set(main.loc[is_hsa, "location"])
+        return sorted(["nationalUS" if state == "US" else f"state{state}" for state in states]
+                      + [f"hsa{hsa}" for hsa in hsas])
+
+
     @staticmethod
     def _expected_week(run_config: RunConfig) -> pd.Timestamp | None:
         """
@@ -196,7 +210,8 @@ class IDModel(ABC):
             )
 
 
-    def _drop_incomplete_locations(self, df: pd.DataFrame, latest: pd.Timestamp | None = None) -> pd.DataFrame:
+    def _drop_incomplete_locations(self, df: pd.DataFrame, latest: pd.Timestamp | None = None,
+                                   missing: list[str] | None = None) -> pd.DataFrame:
         """
         Drop locations missing a main-source value for the latest week (e.g. SARIX can't fit a trailing NaN), and
         record their unique_ids in self.dropped_unique_ids.
@@ -205,19 +220,25 @@ class IDModel(ABC):
         Otherwise it is the max main-source wk_end_date across all locations, which assumes every location shares one
         as-of vintage (true for NSSP and NHSN): if a single location had a row for a newer week, every other location
         would be dropped.
+
+        `missing` lists requested locations with no main-source rows (see _missing_locations()). They count as
+        incomplete too.
         """
+        missing = missing or []
         main = df.loc[df["source"] == self.model_config.main_source.value]
         if latest is None:
             latest = main["wk_end_date"].max()
         complete = set(main.loc[(main["wk_end_date"] == latest) & main["inc"].notna(), "unique_id"])
-        incomplete = sorted(set(main["unique_id"]) - complete)
+        incomplete = sorted((set(main["unique_id"]) - complete) | set(missing))
         if not incomplete:
             return df
         if not complete:
-            raise ValueError(f"Every location is missing a value for the latest week ({latest.date()}).")
+            week = "no main-source rows" if pd.isna(latest) else latest.date()
+            raise ValueError(f"Every location is missing a value for the latest week ({week}).")
         # stacklevel=3 attributes the warning to the caller's model.run(...) line
+        no_rows = f"; no main-source rows at all for {missing}" if missing else ""
         warnings.warn(f"Dropping {len(incomplete)} location(s) missing a value for the latest week "
-                      f"({latest.date()}): {incomplete}", stacklevel=3)
+                      f"({latest.date()}): {incomplete}{no_rows}", stacklevel=3)
         self.dropped_unique_ids = incomplete
         return df.loc[~df["unique_id"].isin(incomplete)]
 
