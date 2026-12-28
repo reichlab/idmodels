@@ -7,7 +7,7 @@ import pytest
 from iddata.enums import Disease
 
 import idmodels.gbqr as gbqr_module
-from idmodels.config import GBQRModelConfig, PowerTransform, RunConfig, SourceType
+from idmodels.config import GBQR_RESERVED_LGB_PARAMS, GBQRModelConfig, PowerTransform, RunConfig, SourceType
 from idmodels.gbqr import GBQRModel
 
 
@@ -42,7 +42,9 @@ def _fit(model_config, monkeypatch):
 def test_lgb_params_default_to_lightgbm_defaults(monkeypatch):
     _, seen = _fit(_config(), monkeypatch)
     assert len(seen) == 2 * 3  # bags x quantile levels
-    assert all(set(kw) == {"verbosity", "objective", "alpha", "random_state", "n_jobs"} for kw in seen)
+    assert all(set(kw) == {"verbosity", "objective", "alpha", "random_state", "n_jobs", "importance_type"}
+               for kw in seen)
+    assert all(kw["importance_type"] == "gain" for kw in seen)
 
 
 def test_lgb_params_reach_every_fit(monkeypatch):
@@ -54,7 +56,23 @@ def test_lgb_params_reach_every_fit(monkeypatch):
     assert preds.shape == (5, 3)
 
 
-@pytest.mark.parametrize("key", ["objective", "alpha", "random_state", "n_jobs", "verbosity"])
+@pytest.mark.parametrize("key", [
+    "objective", "objective_type", "app", "application", "loss",
+    "alpha",
+    "random_state", "seed", "random_seed",
+    "n_jobs", "num_threads", "num_thread", "nthread", "nthreads",
+    "verbosity", "verbose",
+    "importance_type",
+])
 def test_lgb_params_may_not_override_gbqr_settings(key):
     with pytest.raises(ValueError, match="lgb_params may not set"):
         _config(lgb_params={key: 1})
+
+
+def test_reserved_params_cover_lightgbm_aliases():
+    # an alias passed alongside GBQR's own argument takes precedence in LightGBM, so every alias of a setting GBQR
+    # fixes must be reserved. Uses LightGBM's private alias table: if it moves, update this test, not the reserved set
+    from lightgbm.basic import _ConfigAliases
+
+    for param in ["objective", "alpha", "seed", "num_threads", "verbosity"]:
+        assert _ConfigAliases.get(param) <= GBQR_RESERVED_LGB_PARAMS, param
