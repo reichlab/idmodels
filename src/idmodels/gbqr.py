@@ -321,7 +321,8 @@ class GBQRModel(IDModel):
             # n_jobs=1: fits run concurrently across bags/quantiles via the Parallel call below, so each
             # individual lgb fit is kept single-threaded to avoid oversubscribing CPU cores
             model = lgb.LGBMRegressor(
-                verbosity=-1, objective="quantile", alpha=q_level, random_state=lgb_seeds[b, q_ind], n_jobs=1
+                verbosity=-1, objective="quantile", alpha=q_level, random_state=lgb_seeds[b, q_ind], n_jobs=1,
+                **self.model_config.lgb_params,
             )
             model.fit(X=x_train.loc[bag_obs_inds, :], y=y_train.loc[bag_obs_inds])
             feat_importance_df = pd.DataFrame(

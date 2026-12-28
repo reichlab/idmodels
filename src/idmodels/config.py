@@ -6,7 +6,7 @@ from abc import ABC
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from iddata.enums import (
     Disease,  # used internally for RunConfig.disease; import from iddata.enums directly in callers
@@ -14,6 +14,9 @@ from iddata.enums import (
 )
 
 from idmodels.calendar_effects import holiday_week_ends
+
+# lightgbm.LGBMRegressor arguments GBQR sets itself, which GBQRModelConfig.lgb_params may not override
+GBQR_RESERVED_LGB_PARAMS = frozenset({"objective", "alpha", "random_state", "n_jobs", "verbosity"})
 
 SMH_UNUSED_WHEN_FITTING_SEPARATELY = (
     "SMH is a source but fit_locations_separately=True: SMH data will not be used for fitting, since "
@@ -279,6 +282,10 @@ class GBQRModelConfig(ModelConfig):
     bag_frac_samples: float = 0.7
     reporting_adj: bool = False
     save_feat_importance: bool = False
+    # extra keyword arguments for each lightgbm.LGBMRegressor fit (e.g. tuned n_estimators, learning_rate,
+    # num_leaves); empty = LightGBM's defaults. GBQR sets objective, alpha, random_state, n_jobs and verbosity
+    # itself, so those keys are rejected
+    lgb_params: dict[str, Any] = field(default_factory=dict)
 
     # smh trajectory filters. SMH rows are only used when fit_locations_separately=False: per-location
     # fits train on each real location's own rows, which never include SMH's synthetic "syn-" locations
@@ -306,6 +313,9 @@ class GBQRModelConfig(ModelConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        reserved = sorted(set(self.lgb_params) & GBQR_RESERVED_LGB_PARAMS)
+        if reserved:
+            raise ValueError(f"lgb_params may not set {reserved}: GBQR sets them itself.")
         if self.smh_otid and self.smh_num_otid:
             raise ValueError("Set at most one of smh_otid (an explicit list) and smh_num_otid (a random sample size).")
         # without this, smh_num_otid=0 would be falsy and silently mean "no trajectory filter" (all trajectories)
