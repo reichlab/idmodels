@@ -6,7 +6,7 @@ from abc import ABC
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from iddata.enums import (
     Disease,  # used internally for RunConfig.disease; import from iddata.enums directly in callers
@@ -14,6 +14,34 @@ from iddata.enums import (
 )
 
 from idmodels.calendar_effects import holiday_week_ends
+
+# lightgbm.LGBMRegressor arguments GBQR sets itself, which GBQRModelConfig.lgb_params may not set. LightGBM's
+# aliases for them are included: an alias passed alongside GBQR's argument takes precedence (e.g. `seed` replaces
+# GBQR's per-fit random_state, giving every bag and quantile level the same seed). So are the specific seeds LightGBM
+# derives from random_state, which would otherwise be the same in every fit
+GBQR_RESERVED_LGB_PARAMS = frozenset({
+    "objective", "objective_type", "app", "application", "loss",
+    "alpha",
+    "random_state", "seed", "random_seed",
+    "data_random_seed", "data_seed", "bagging_seed", "bagging_fraction_seed", "feature_fraction_seed", "extra_seed",
+    "drop_seed", "objective_seed",
+    "n_jobs", "num_threads", "num_thread", "nthread", "nthreads",
+    "verbosity", "verbose",
+    "importance_type",
+})
+
+
+def _lightgbm_param_names() -> set[str]:
+    """Every keyword lightgbm.LGBMRegressor accepts: its constructor's arguments, and LightGBM's parameters with
+    their aliases."""
+    import inspect
+
+    import lightgbm as lgb
+    from lightgbm.basic import _ConfigAliases  # private: LightGBM has no public list of its parameters
+
+    _ConfigAliases.get("seed")  # LightGBM loads the alias table on first use
+    names = set(inspect.signature(lgb.LGBMRegressor.__init__).parameters) - {"self", "kwargs"}
+    return names | _ConfigAliases.get(*_ConfigAliases.aliases)
 
 SMH_UNUSED_WHEN_FITTING_SEPARATELY = (
     "SMH is a source but fit_locations_separately=True: SMH data will not be used for fitting, since "
@@ -278,7 +306,14 @@ class GBQRModelConfig(ModelConfig):
     num_bags: int = 100
     bag_frac_samples: float = 0.7
     reporting_adj: bool = False
+    # save each fit's feature importances (LightGBM's "gain": total loss reduction from splits on the feature)
     save_feat_importance: bool = False
+    # extra keyword arguments for each lightgbm.LGBMRegressor fit (e.g. tuned n_estimators, learning_rate,
+    # num_leaves); empty = LightGBM's defaults. GBQR sets objective, alpha, random_state, n_jobs, verbosity and
+    # importance_type itself, so those keys, their LightGBM aliases and the seeds derived from random_state
+    # (GBQR_RESERVED_LGB_PARAMS) are rejected, as are keys LightGBM does not know (LightGBM would only warn, and
+    # GBQR silences its warnings). Note that subsample (row bagging) has no effect unless subsample_freq is set too
+    lgb_params: dict[str, Any] = field(default_factory=dict)
 
     # smh trajectory filters. SMH rows are only used when fit_locations_separately=False: per-location
     # fits train on each real location's own rows, which never include SMH's synthetic "syn-" locations
@@ -306,6 +341,14 @@ class GBQRModelConfig(ModelConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if not isinstance(self.lgb_params, dict):
+            raise TypeError(f"lgb_params must be a dict, not {type(self.lgb_params).__name__}.")
+        reserved = sorted(set(self.lgb_params) & GBQR_RESERVED_LGB_PARAMS)
+        if reserved:
+            raise ValueError(f"lgb_params may not set {reserved}: GBQR sets them (or the settings they alias) itself.")
+        unknown = sorted(set(self.lgb_params) - _lightgbm_param_names()) if self.lgb_params else []
+        if unknown:
+            raise ValueError(f"lgb_params has keys LightGBM does not know: {unknown}.")
         if self.smh_otid and self.smh_num_otid:
             raise ValueError("Set at most one of smh_otid (an explicit list) and smh_num_otid (a random sample size).")
         # without this, smh_num_otid=0 would be falsy and silently mean "no trajectory filter" (all trajectories)

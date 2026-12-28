@@ -233,7 +233,8 @@ More features → longer training time, but potentially better predictions
 ## Interpretation
 
 ### Feature Importance
-After training, you can examine feature importance to understand:
+With `save_feat_importance=True`, GBQR saves each fit's feature importances as LightGBM's "gain": the total loss
+reduction from splits on the feature. After training, you can examine feature importance to understand:
 - Which directions are most predictive (e.g., is NE spread more important than SW?)
 - Whether lags matter (are lag1 features more important than current?)
 - Whether velocity features add value
