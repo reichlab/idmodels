@@ -20,12 +20,15 @@ def _fit(model_config, monkeypatch):
     """Run GBQR's bagged quantile fits on a small synthetic frame, recording each LGBMRegressor's arguments."""
     seen = []
 
-    class Recording(gbqr_module.lgb.LGBMRegressor):
-        def __init__(self, **kwargs):
-            seen.append(kwargs)
-            super().__init__(**kwargs)
+    real_regressor = gbqr_module.lgb.LGBMRegressor
 
-    monkeypatch.setattr(gbqr_module.lgb, "LGBMRegressor", Recording)
+    # a function, not a subclass: a subclass's __init__(**kwargs) hides the argument names that LightGBM 4.5's
+    # get_params() reads from the constructor's signature
+    def recording(**kwargs):
+        seen.append(kwargs)
+        return real_regressor(**kwargs)
+
+    monkeypatch.setattr(gbqr_module.lgb, "LGBMRegressor", recording)
     rng = np.random.default_rng(1)
     n = 200
     df_train = pd.DataFrame({"season": np.repeat([f"s{k}" for k in range(4)], n // 4)})
@@ -60,6 +63,8 @@ def test_lgb_params_reach_every_fit(monkeypatch):
     "objective", "objective_type", "app", "application", "loss",
     "alpha",
     "random_state", "seed", "random_seed",
+    "data_random_seed", "data_seed", "bagging_seed", "bagging_fraction_seed", "feature_fraction_seed", "extra_seed",
+    "drop_seed", "objective_seed",
     "n_jobs", "num_threads", "num_thread", "nthread", "nthreads",
     "verbosity", "verbose",
     "importance_type",
@@ -74,5 +79,26 @@ def test_reserved_params_cover_lightgbm_aliases():
     # fixes must be reserved. Uses LightGBM's private alias table: if it moves, update this test, not the reserved set
     from lightgbm.basic import _ConfigAliases
 
-    for param in ["objective", "alpha", "seed", "num_threads", "verbosity"]:
+    for param in ["objective", "alpha", "seed", "num_threads", "verbosity", "data_random_seed", "bagging_seed",
+                  "feature_fraction_seed", "extra_seed", "drop_seed", "objective_seed"]:
         assert _ConfigAliases.get(param) <= GBQR_RESERVED_LGB_PARAMS, param
+
+
+def test_lgb_params_rejects_unknown_keys():
+    # LightGBM ignores an unknown key with a warning, which GBQR's verbosity=-1 hides
+    with pytest.raises(ValueError, match=r"LightGBM does not know: \['num_leafs'\]"):
+        _config(lgb_params={"num_leafs": 5})
+
+
+def test_lgb_params_accepts_sklearn_and_core_names():
+    # LGBMRegressor's own argument names, LightGBM's parameter names and their aliases are all accepted
+    _config(lgb_params={"max_depth": 7, "n_estimators": 100, "min_split_gain": 0.0, "min_child_samples": 20,
+                        "min_child_weight": 0, "num_leaves": 20, "learning_rate": 0.05, "colsample_bytree": 0.5,
+                        "colsample_bynode": 0.5, "reg_lambda": 1.0, "reg_alpha": 0.1, "subsample": 0.9,
+                        "subsample_freq": 1, "max_bin": 125, "feature_fraction": 0.5, "lambda_l2": 1.0})
+
+
+@pytest.mark.parametrize("value", [None, ["num_leaves"], "num_leaves=5"])
+def test_lgb_params_must_be_a_dict(value):
+    with pytest.raises(TypeError, match="lgb_params must be a dict"):
+        _config(lgb_params=value)
